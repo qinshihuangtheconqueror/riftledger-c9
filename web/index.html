@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RiftLedger // Cloud9 Fearless Draft &amp; GRID Macro Scout</title>
+    <meta
+      name="description"
+      content="Professional League of Legends Hard Fearless Bo5 Draft Management & Automated GRID Macro Scouting System for Cloud9 x JetBrains Sky's The Limit."
+    />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">RL</div>
+        <div class="brand-copy">
+          <h1>RIFTLEDGER <span>// CLOUD9 WAR ROOM</span></h1>
+          <small>HARD FEARLESS BO5 PLANNER · GRID ESPORTS MACRO SCOUT · 2026 FIRST SELECTION</small>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="select-wrap">
+          <label for="series-select">Series</label>
+          <select id="series-select" aria-label="Select series"></select>
+        </div>
+        <div class="select-wrap">
+          <label for="ruleset-select">Fearless Mode</label>
+          <select id="ruleset-select" aria-label="Select fearless ruleset">
+            <option value="HARD">HARD FEARLESS (Global G1–G5)</option>
+            <option value="CUSTOM_G5">CUSTOM (Reset before G5)</option>
+            <option value="NONE">STANDARD (No Carryover)</option>
+          </select>
+        </div>
+        <div class="select-wrap">
+          <label for="scout-team-select">Scout Team</label>
+          <select id="scout-team-select" aria-label="Select team to scout"></select>
+        </div>
+        <span id="source-pill" class="pill pill-demo" title="Active data provenance">DEMO FIXTURES</span>
+        <span id="health-pill" class="pill pill-health">CHECKING…</span>
+      </div>
+    </header>
+
+    <nav class="tabbar" role="tablist" aria-label="RiftLedger workspace views">
+      <button class="tab active" role="tab" aria-selected="true" data-view="fearless" type="button">
+        <span>01</span> Fearless Draft Board
+      </button>
+      <button class="tab" role="tab" aria-selected="false" data-view="macro" type="button">
+        <span>02</span> Macro Scout &amp; Rift Map
+      </button>
+      <button class="tab" role="tab" aria-selected="false" data-view="prep" type="button">
+        <span>03</span> 3-Bullet Coach Prep Sheet
+      </button>
+      <button class="tab" role="tab" aria-selected="false" data-view="data" type="button">
+        <span>04</span> GRID Sync &amp; Data Health
+      </button>
+    </nav>
+
+    <main class="workspace">
+      <!-- ==================== VIEW 1: FEARLESS DRAFT BOARD ==================== -->
+      <section class="view active" id="view-fearless" role="tabpanel">
+        <div class="game-strip">
+          <div class="game-tabs" id="game-tabs" role="group" aria-label="Series game selector"></div>
+          <div class="draft-meta">
+            <span class="meta-chip" id="first-selection-chip">FIRST PICK: BLUE</span>
+            <span class="meta-chip" id="locked-count-chip">0 LOCKED</span>
+            <span class="meta-chip" id="compute-chip">ENGINE: — ms</span>
+            <button class="btn btn-ghost" id="btn-toggle-first-pick" type="button" title="Toggle 2026 First Selection (decouple First Pick from Blue Side)">
+              Swap First Pick
+            </button>
+            <button class="btn btn-ghost" id="btn-undo-slot" type="button">Undo Action</button>
+            <button class="btn btn-ghost" id="btn-reset-game" type="button">Clear Game Draft</button>
+          </div>
+        </div>
+
+        <div class="fearless-grid">
+          <!-- LEFT: 20-Slot Live Draft Board -->
+          <article class="card draft-card">
+            <div class="card-head">
+              <h2>20-Slot Pro Draft Board</h2>
+              <span class="badge-live" id="next-slot-badge">READY</span>
+            </div>
+            <div class="sides-header">
+              <div class="side-title blue">
+                <strong id="blue-team-name">BLUE SIDE</strong>
+                <small id="blue-team-meta">PEI: —</small>
+              </div>
+              <div class="vs-tag" id="series-score-tag">0 – 0</div>
+              <div class="side-title red">
+                <strong id="red-team-name">RED SIDE</strong>
+                <small id="red-team-meta">PEI: —</small>
+              </div>
+            </div>
+
+            <div class="ban-strip">
+              <div class="ban-group blue" id="blue-bans" aria-label="Blue side bans"></div>
+              <span class="ban-divider">BANS</span>
+              <div class="ban-group red" id="red-bans" aria-label="Red side bans"></div>
+            </div>
+
+            <div class="picks-columns">
+              <div class="pick-col blue" id="blue-picks" aria-label="Blue side picks"></div>
+              <div class="pick-col red" id="red-picks" aria-label="Red side picks"></div>
+            </div>
+
+            <div class="lockout-tray">
+              <div class="lockout-head">
+                <span class="label">GLOBAL FEARLESS LOCKOUTS (PRIOR GAMES)</span>
+                <span class="hint" id="lockout-summary">Bans never carry over · Picks lock both teams</span>
+              </div>
+              <div class="lockout-groups" id="lockout-groups"></div>
+            </div>
+          </article>
+
+          <!-- CENTER: Deterministic Recommendations + Interactive Champion Picker -->
+          <article class="card rec-card">
+            <div class="card-head">
+              <h2>Deterministic Fearless Lookahead</h2>
+              <span class="hint" id="rec-subtitle">Bounded G1–G5 horizon · PEI + Pinch-Ban + Flex + Synergy</span>
+            </div>
+
+            <div class="rec-list" id="rec-list" aria-live="polite"></div>
+
+            <div class="catalog-box">
+              <div class="catalog-controls">
+                <div class="field-inline">
+                  <label for="champ-search">Filter catalog</label>
+                  <input id="champ-search" type="search" placeholder="Search champion or tag (flex, engage…)" autocomplete="off" />
+                </div>
+                <div class="role-filter" id="role-filter" role="group" aria-label="Filter champions by role">
+                  <button class="rbtn active" data-role="ALL" type="button">ALL</button>
+                  <button class="rbtn" data-role="TOP" type="button">TOP</button>
+                  <button class="rbtn" data-role="JUNGLE" type="button">JGL</button>
+                  <button class="rbtn" data-role="MID" type="button">MID</button>
+                  <button class="rbtn" data-role="ADC" type="button">ADC</button>
+                  <button class="rbtn" data-role="SUPPORT" type="button">SUP</button>
+                </div>
+              </div>
+              <div class="champ-grid" id="champ-grid" aria-label="Selectable champion pool"></div>
+            </div>
+          </article>
+
+          <!-- RIGHT: Comfort-Pool Cliff Alerts & Between-Game Decision Panel -->
+          <article class="card cliff-card">
+            <div class="card-head">
+              <h2>Comfort-Pool Cliff Monitor</h2>
+              <span class="hint">Threshold &lt; 3 viable picks</span>
+            </div>
+            <div class="pei-pair">
+              <div class="pei-box">
+                <span class="label" id="pei-self-label">ACTIVE PEI</span>
+                <strong id="pei-self-val">0.0%</strong>
+                <div class="bar"><i id="pei-self-bar" style="width:0%"></i></div>
+              </div>
+              <div class="pei-box">
+                <span class="label" id="pei-opp-label">OPPONENT PEI</span>
+                <strong id="pei-opp-val">0.0%</strong>
+                <div class="bar"><i id="pei-opp-bar" class="opp" style="width:0%"></i></div>
+              </div>
+            </div>
+            <div class="cliff-section">
+              <h3>Pool Pressure &amp; Cliff Alerts</h3>
+              <ul class="cliff-list" id="cliff-list"></ul>
+            </div>
+            <div class="warning-box" id="engine-warnings" hidden></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: MACRO SCOUT & RIFT MAP ==================== -->
+      <section class="view" id="view-macro" role="tabpanel" hidden>
+        <div class="macro-grid">
+          <!-- LEFT: Neutral Geometric SVG Rift Heatmap + Timeline Scrubber -->
+          <article class="card map-card">
+            <div class="card-head">
+              <h2>Neutral Rift Tactical Telemetry</h2>
+              <span class="hint" id="macro-sample-badge">n = 0 games</span>
+            </div>
+            <div class="map-wrap">
+              <!-- Pure geometric SVG representation (zero copyrighted Riot art) -->
+              <svg id="rift-map" viewBox="0 0 400 400" role="img" aria-label="Neutral geometric League of Legends tactical lane and river map">
+                <rect x="0" y="0" width="400" height="400" rx="14" fill="#08111c" />
+                <!-- Diagonal river -->
+                <path d="M 48 48 L 352 352" stroke="#12304a" stroke-width="34" stroke-linecap="round" opacity="0.65" />
+                <!-- Outer lanes -->
+                <path d="M 38 352 L 38 38 L 352 38" fill="none" stroke="#1e354d" stroke-width="18" stroke-linejoin="round" />
+                <path d="M 48 362 L 362 362 L 362 48" fill="none" stroke="#1e354d" stroke-width="18" stroke-linejoin="round" />
+                <!-- Mid lane -->
+                <path d="M 46 354 L 354 46" fill="none" stroke="#1e354d" stroke-width="16" />
+                <!-- Objective pits -->
+                <circle cx="136" cy="136" r="18" fill="#13253a" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="3 3" />
+                <text x="136" y="112" text-anchor="middle" fill="#7dd3fc" font-size="9" font-family="monospace">GRUBS / HERALD / BARON</text>
+                <circle cx="264" cy="264" r="18" fill="#13253a" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="3 3" />
+                <text x="264" y="294" text-anchor="middle" fill="#fcd34d" font-size="9" font-family="monospace">DRAGON PIT</text>
+                <!-- Nexus anchors -->
+                <rect x="24" y="340" width="36" height="36" rx="8" fill="#0c2a4a" stroke="#38bdf8" stroke-width="1.5" />
+                <text x="42" y="362" text-anchor="middle" fill="#38bdf8" font-size="10" font-weight="700" font-family="monospace">BLU</text>
+                <rect x="340" y="24" width="36" height="36" rx="8" fill="#3b121b" stroke="#f43f5e" stroke-width="1.5" />
+                <text x="358" y="46" text-anchor="middle" fill="#fb7185" font-size="10" font-weight="700" font-family="monospace">RED</text>
+                <!-- Lane labels -->
+                <text x="58" y="24" fill="#64748b" font-size="9" font-family="monospace">TOP LANE</text>
+                <text x="302" y="388" fill="#64748b" font-size="9" font-family="monospace">BOT LANE</text>
+                <!-- Dynamic telemetry layer -->
+                <g id="rift-points"></g>
+              </svg>
+            </div>
+            <div class="timeline-bar">
+              <label for="time-scrubber">Telemetry Window: <strong id="time-label">0:00 – 35:00</strong></label>
+              <input id="time-scrubber" type="range" min="3" max="35" value="35" step="1" />
+              <div class="map-legend">
+                <span><i class="dot gank"></i> First Gank</span>
+                <span><i class="dot ward"></i> Pre-Obj Ward (T-60s)</span>
+                <span><i class="dot obj"></i> Objective Kill</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- RIGHT: KPI Ledger + Role Gold@10/15 Table -->
+          <div class="macro-right">
+            <article class="card kpi-card">
+              <div class="card-head">
+                <h2>Opponent Macro Fingerprint (with n &amp; 90% Wilson CI)</h2>
+                <span class="hint" id="macro-team-title">—</span>
+              </div>
+              <div class="kpi-grid" id="macro-kpi-grid"></div>
+            </article>
+
+            <article class="card gold-card">
+              <div class="card-head">
+                <h2>Early-Game Gold Diff by Role (Median ± IQR)</h2>
+                <span class="hint">10:00 &amp; 15:00 snapshots</span>
+              </div>
+              <div class="table-wrap">
+                <table class="gold-table">
+                  <thead>
+                    <tr>
+                      <th>Role</th>
+                      <th>n</th>
+                      <th>Gold@10 (Med / IQR)</th>
+                      <th>Gold@15 (Med / IQR)</th>
+                      <th>Confidence</th>
+                    </tr>
+                  </thead>
+                  <tbody id="role-gold-tbody"></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: 3-BULLET COACH PREP SHEET ==================== -->
+      <section class="view" id="view-prep" role="tabpanel" hidden>
+        <div class="prep-layout">
+          <article class="card prep-card">
+            <div class="card-head">
+              <h2>Auto-Generated 3-Bullet Pre-Match Prep Sheet</h2>
+              <div class="prep-actions">
+                <button class="btn btn-primary" id="btn-export-md" type="button">Export Markdown Brief</button>
+                <button class="btn btn-ghost" id="btn-print-prep" type="button">Print / Save PDF</button>
+              </div>
+            </div>
+            <p class="prep-sub">
+              Every tactical callout cites its exact sample size (<code>n</code>), confidence tier, and source GRID game IDs. Edit coach notes directly before handing off to players.
+            </p>
+            <div class="prep-bullets" id="prep-bullets"></div>
+            <div class="coach-notes-wrap">
+              <label for="coach-notes">Stage Coach Annotations (included in print view)</label>
+              <textarea id="coach-notes" rows="4" placeholder="Add stage-specific side choice notes, level-1 invade rules, or comfort overrides…"></textarea>
+            </div>
+          </article>
+
+          <article class="card markdown-card">
+            <div class="card-head">
+              <h2>Exported Dossier Preview</h2>
+              <button class="btn btn-ghost" id="btn-copy-md" type="button">Copy Markdown</button>
+            </div>
+            <pre class="md-preview" id="md-preview">Click "Export Markdown Brief" to generate a full printable Fearless + Macro dossier from the API.</pre>
+          </article>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: GRID SYNC & DATA HEALTH ==================== -->
+      <section class="view" id="view-data" role="tabpanel" hidden>
+        <div class="data-grid">
+          <article class="card">
+            <div class="card-head">
+              <h2>GRID File Download Importer (JSON / JSONL)</h2>
+              <span class="hint">Max 10 MiB · 50k lines · Depth 32</span>
+            </div>
+            <p class="data-copy">
+              Upload an official GRID Series State <code>.json</code> or GRID Events <code>.jsonl</code> export (or test immediately with bundled GRID-shaped samples). All parsing runs server-side with strict Zod validation.
+            </p>
+            <div class="upload-row">
+              <label class="file-label" for="grid-file-input">Choose GRID .json / .jsonl file</label>
+              <input id="grid-file-input" type="file" accept=".json,.jsonl,.txt" />
+            </div>
+            <div class="sample-btns">
+              <button class="btn btn-primary" id="btn-sample-json" type="button">Test Sample GRID State JSON</button>
+              <button class="btn btn-ghost" id="btn-sample-jsonl" type="button">Test Sample GRID Events JSONL</button>
+            </div>
+            <div class="status-log" id="import-status" aria-live="polite"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h2>Live GRID Open Access Proxy</h2>
+              <span class="hint" id="grid-key-state">Checking server key…</span>
+            </div>
+            <p class="data-copy">
+              <code>GRID_API_KEY</code> stays strictly server-side (never exposed to browser bundles). Requests only target fixed <code>api-op.grid.gg</code> Central Data &amp; Series State GraphQL endpoints.
+            </p>
+            <form class="live-form" id="live-grid-form">
+              <div class="field-inline">
+                <label for="grid-series-id">GRID Series ID</label>
+                <input id="grid-series-id" type="text" placeholder="e.g. 2692648" autocomplete="off" />
+              </div>
+              <button class="btn btn-primary" id="btn-fetch-grid" type="submit">Fetch Live Series</button>
+            </form>
+            <div class="status-log" id="live-grid-status" aria-live="polite"></div>
+          </article>
+
+          <article class="card health-card">
+            <div class="card-head">
+              <h2>Data Provenance &amp; JetBrains Dev Loop</h2>
+              <span class="hint" id="provenance-timestamp">—</span>
+            </div>
+            <ul class="health-list" id="health-list"></ul>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

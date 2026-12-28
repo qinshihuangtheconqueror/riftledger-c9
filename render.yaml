@@ -1,0 +1,23 @@
+# Render Blueprint — Docker web service. GRID_API_KEY is entered in the dashboard (sync: false),
+# never committed. Without it the service runs in zero-key DEMO mode and /api/grid/* returns 503.
+services:
+  - type: web
+    name: riftledger-c9
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "3300"
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "1"
+      - key: GRID_TIMEOUT_MS
+        value: "8000"
+      - key: GRID_API_KEY
+        sync: false

@@ -1,0 +1,179 @@
+# RiftLedger API — JetBrains HTTP Client suite.
+# Pick the "local" (pnpm dev:server) or "docker" environment from http-client.env.json.
+# Requests chain through client.global, so run the file top-to-bottom ("Run All").
+# Secrets: none here. GRID_API_KEY lives only in the server's .env / platform secrets.
+
+### 1. Health (never reveals the key, only a boolean)
+GET {{baseUrl}}/healthz
+Accept: application/json
+
+> {%
+  client.test("healthz is ok and secret-free", function () {
+    client.assert(response.status === 200, "expected 200");
+    client.assert(response.body.ok === true, "ok flag");
+    client.assert(response.body.service === "riftledger", "service name");
+    client.assert(response.body.mode === "demo" || response.body.mode === "live", "mode");
+    client.assert(typeof response.body.hasGridKey === "boolean", "hasGridKey is boolean");
+    client.assert(response.headers.valueOf("X-Content-Type-Options") === "nosniff", "nosniff header");
+  });
+%}
+
+### 2. Demo bundle: 3 synthetic BO5 series + catalog + GRID samples
+GET {{baseUrl}}/api/demo
+Accept: application/json
+
+> {%
+  client.test("demo payload is labelled DEMO", function () {
+    client.assert(response.status === 200, "expected 200");
+    client.assert(response.body.source === "DEMO", "envelope source");
+    client.assert(response.body.data.seriesList.length === 3, "three series");
+    response.body.data.seriesList.forEach(function (s) {
+      client.assert(s.source === "DEMO", "series " + s.id + " is DEMO");
+    });
+    client.assert(response.body.data.catalog.champions.length === 60, "60 champions");
+  });
+  client.global.set("flySeries", JSON.stringify(response.body.data.seriesList[0]));
+  client.global.set("tlSeries", JSON.stringify(response.body.data.seriesList[1]));
+  client.global.set("allSeries", JSON.stringify(response.body.data.seriesList));
+  client.global.set("sampleGridJson", JSON.stringify(response.body.data.sampleGridJson));
+  client.global.set("sampleGridJsonl", JSON.stringify(response.body.data.sampleGridJsonl));
+%}
+
+### 3. Recommend — C9 vs FLY, Game 4 (Hard Fearless, 30 locked)
+POST {{baseUrl}}/api/recommend
+Content-Type: application/json
+
+{"series": {{flySeries}}, "currentGame": 4, "ruleset": {"mode": "HARD"}}
+
+> {%
+  client.test("recommendations are legal and a cliff is flagged", function () {
+    client.assert(response.status === 200, "expected 200");
+    client.assert(response.body.data.recommendations.length > 0, "has recommendations");
+    client.assert(response.body.data.cliffs.some(function (c) { return c.severity === "CLIFF"; }), "CLIFF alert");
+  });
+%}
+
+### 4. Recommend — strict schema rejects unknown keys (400 envelope)
+POST {{baseUrl}}/api/recommend
+Content-Type: application/json
+
+{"series": {{flySeries}}, "currentGame": 4, "injected": true}
+
+> {%
+  client.test("400 VALIDATION_FAILED", function () {
+    client.assert(response.status === 400, "expected 400");
+    client.assert(response.body.ok === false && response.body.code === "VALIDATION_FAILED", "error envelope");
+    client.assert(typeof response.body.requestId === "string", "requestId present");
+  });
+%}
+
+### 5. Macro scout — opponent profile across all demo series
+POST {{baseUrl}}/api/macro
+Content-Type: application/json
+
+{"seriesList": {{allSeries}}, "teamId": "g2"}
+
+> {%
+  client.test("macro profile with sample sizes", function () {
+    client.assert(response.status === 200, "expected 200");
+    client.assert(response.body.data.teamId === "g2", "team");
+    client.assert(response.body.data.sampleGames === 2, "n = 2 finished games");
+  });
+%}
+
+### 6. Coach brief export (Markdown)
+POST {{baseUrl}}/api/export/brief
+Content-Type: application/json
+
+{"series": {{tlSeries}}, "currentGame": 5, "ruleset": {"mode": "HARD"}, "teamId": "tl"}
+
+> {%
+  client.test("markdown brief", function () {
+    client.assert(response.status === 200, "expected 200");
+    client.assert(response.body.data.markdown.length > 0, "markdown");
+    client.assert(response.body.data.filename.endsWith(".md"), "filename");
+  });
+%}
+
+### 7. Import GRID Series State JSON sample
+POST {{baseUrl}}/api/import
+Content-Type: application/json
+
+{"filename": "sample-grid-series-state.json", "content": {{sampleGridJson}}}
+
+> {%
+  client.test("GRID_FILE import", function () {
+    client.assert(response.status === 200, "expected 200");
+    client.assert(response.body.source === "GRID_FILE", "source");
+    client.assert(response.body.data.detectedFormat === "GRID_SERIES_STATE_JSON", "format");
+  });
+%}
+
+### 8. Import GRID events JSONL sample
+POST {{baseUrl}}/api/import
+Content-Type: application/json
+
+{"filename": "sample-grid-events.jsonl", "content": {{sampleGridJsonl}}}
+
+> {%
+  client.test("JSONL import", function () {
+    client.assert(response.status === 200, "expected 200");
+    client.assert(response.body.data.detectedFormat === "GRID_EVENTS_JSONL", "format");
+    client.assert(response.body.data.parsedEvents > 0, "events parsed");
+  });
+%}
+
+### 9. Import rejects malformed JSON (400)
+POST {{baseUrl}}/api/import
+Content-Type: application/json
+
+{"filename": "broken.json", "content": "{\"data\": {"}
+
+> {%
+  client.test("400 malformed", function () {
+    client.assert(response.status === 400, "expected 400");
+    client.assert(response.body.code === "UPLOAD_MALFORMED_JSON", "code");
+  });
+%}
+
+### 10. Live GRID proxy (503 fail-closed without a key; 200 GRID_LIVE with one)
+POST {{baseUrl}}/api/grid/series
+Content-Type: application/json
+
+{"seriesId": "{{gridSeriesId}}"}
+
+> {%
+  client.test("never substitutes demo data", function () {
+    if (response.status === 503) {
+      client.assert(response.body.code === "GRID_NOT_CONFIGURED", "fail-closed code");
+    } else if (response.status === 200) {
+      client.assert(response.body.source === "GRID_LIVE", "live label");
+      client.assert(response.body.data.source === "GRID_LIVE", "series label");
+    } else {
+      client.assert(response.body.ok === false && typeof response.body.code === "string", "typed error envelope");
+    }
+  });
+%}
+
+### 11. Live GRID proxy rejects caller-controlled ids/URLs (400)
+POST {{baseUrl}}/api/grid/series
+Content-Type: application/json
+
+{"seriesId": "https://evil.example/graphql"}
+
+> {%
+  client.test("400 invalid seriesId", function () {
+    client.assert(response.status === 400, "expected 400");
+  });
+%}
+
+### 12. Unknown API route (404 envelope)
+GET {{baseUrl}}/api/does-not-exist
+Accept: application/json
+
+> {%
+  client.test("404 envelope", function () {
+    client.assert(response.status === 404, "expected 404");
+    client.assert(response.body.code === "NOT_FOUND", "code");
+  });
+%}
