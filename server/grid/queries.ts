@@ -12,7 +12,7 @@ const GAME_SELECTION = `
         type
         sequenceNumber
         drafter { id type }
-        character { id name }
+        draftable { id type name }
       }
       teams {
         id
@@ -36,6 +36,7 @@ const GAME_SELECTION = `
 export const SERIES_STATE_QUERY = `query RiftLedgerSeriesState($id: ID!) {
   seriesState(id: $id) {
     id
+    format
     started
     finished${GAME_SELECTION}
   }
@@ -45,6 +46,7 @@ export const SERIES_STATE_QUERY = `query RiftLedgerSeriesState($id: ID!) {
 export const CENTRAL_SERIES_QUERY = `query RiftLedgerCentralSeries($id: ID!) {
   series(id: $id) {
     id
+    format { name }
     started
     finished${GAME_SELECTION}
   }

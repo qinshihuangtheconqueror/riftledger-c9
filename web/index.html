@@ -44,23 +44,23 @@
     </header>
 
     <nav class="tabbar" role="tablist" aria-label="RiftLedger workspace views">
-      <button class="tab active" role="tab" aria-selected="true" data-view="fearless" type="button">
+      <button id="tab-fearless" class="tab active" role="tab" aria-selected="true" aria-controls="view-fearless" tabindex="0" data-view="fearless" type="button">
         <span>01</span> Fearless Draft Board
       </button>
-      <button class="tab" role="tab" aria-selected="false" data-view="macro" type="button">
+      <button id="tab-macro" class="tab" role="tab" aria-selected="false" aria-controls="view-macro" tabindex="-1" data-view="macro" type="button">
         <span>02</span> Macro Scout &amp; Rift Map
       </button>
-      <button class="tab" role="tab" aria-selected="false" data-view="prep" type="button">
+      <button id="tab-prep" class="tab" role="tab" aria-selected="false" aria-controls="view-prep" tabindex="-1" data-view="prep" type="button">
         <span>03</span> 3-Bullet Coach Prep Sheet
       </button>
-      <button class="tab" role="tab" aria-selected="false" data-view="data" type="button">
+      <button id="tab-data" class="tab" role="tab" aria-selected="false" aria-controls="view-data" tabindex="-1" data-view="data" type="button">
         <span>04</span> GRID Sync &amp; Data Health
       </button>
     </nav>
 
     <main class="workspace">
       <!-- ==================== VIEW 1: FEARLESS DRAFT BOARD ==================== -->
-      <section class="view active" id="view-fearless" role="tabpanel">
+      <section class="view active" id="view-fearless" role="tabpanel" aria-labelledby="tab-fearless">
         <div class="game-strip">
           <div class="game-tabs" id="game-tabs" role="group" aria-label="Series game selector"></div>
           <div class="draft-meta">
@@ -138,7 +138,7 @@
                   <button class="rbtn" data-role="SUPPORT" type="button">SUP</button>
                 </div>
               </div>
-              <div class="champ-grid" id="champ-grid" aria-label="Selectable champion pool"></div>
+              <div class="champ-grid" id="champ-grid" role="list" aria-label="Selectable champion pool"></div>
             </div>
           </article>
 
@@ -170,7 +170,7 @@
       </section>
 
       <!-- ==================== VIEW 2: MACRO SCOUT & RIFT MAP ==================== -->
-      <section class="view" id="view-macro" role="tabpanel" hidden>
+      <section class="view" id="view-macro" role="tabpanel" aria-labelledby="tab-macro" hidden>
         <div class="macro-grid">
           <!-- LEFT: Neutral Geometric SVG Rift Heatmap + Timeline Scrubber -->
           <article class="card map-card">
@@ -252,7 +252,7 @@
       </section>
 
       <!-- ==================== VIEW 3: 3-BULLET COACH PREP SHEET ==================== -->
-      <section class="view" id="view-prep" role="tabpanel" hidden>
+      <section class="view" id="view-prep" role="tabpanel" aria-labelledby="tab-prep" hidden>
         <div class="prep-layout">
           <article class="card prep-card">
             <div class="card-head">
@@ -283,7 +283,7 @@
       </section>
 
       <!-- ==================== VIEW 4: GRID SYNC & DATA HEALTH ==================== -->
-      <section class="view" id="view-data" role="tabpanel" hidden>
+      <section class="view" id="view-data" role="tabpanel" aria-labelledby="tab-data" hidden>
         <div class="data-grid">
           <article class="card">
             <div class="card-head">

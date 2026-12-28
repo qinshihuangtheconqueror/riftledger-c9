@@ -32,7 +32,8 @@ export type AppDeps = {
 };
 
 const HARD: FearlessRuleset = { mode: 'HARD' };
-/** JSON-escaping can roughly double a text upload; leave headroom for the envelope fields. */
+export const STANDARD_JSON_LIMIT_BYTES = 1024 * 1024; // 1 MiB for regular JSON endpoints
+/** JSON-escaping can roughly double a text upload; leave headroom ONLY on /api/import. */
 export const JSON_BODY_LIMIT_BYTES = UPLOAD_LIMITS.MAX_BYTES * 2 + 64 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -178,10 +179,11 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): express.Expres
   });
 
   const { windowMs } = config.rateLimits;
+  const standardJson = express.json({ limit: STANDARD_JSON_LIMIT_BYTES });
+  const importJson = express.json({ limit: JSON_BODY_LIMIT_BYTES });
   app.use('/api', rateLimit(config.rateLimits.api, windowMs, now, 'API'));
   app.use('/api/import', rateLimit(config.rateLimits.import, windowMs, now, 'import'));
   app.use('/api/grid', rateLimit(config.rateLimits.grid, windowMs, now, 'GRID'));
-  app.use('/api', express.json({ limit: JSON_BODY_LIMIT_BYTES }));
 
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true, service: 'riftledger', mode: config.gridApiKey !== null ? 'live' : 'demo', hasGridKey: config.gridApiKey !== null });
@@ -201,7 +203,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): express.Expres
     );
   });
 
-  app.post('/api/recommend', (req, res) => {
+  app.post('/api/recommend', standardJson, (req, res) => {
     const body = parseOrReject(res, parseRecommendRequest(req.body));
     if (body === null) return;
     const { series, currentGame } = body;
@@ -215,18 +217,18 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): express.Expres
     }
     try {
       const state = buildFearlessState(series, currentGame, body.ruleset ?? HARD);
-      const validation = validateDraftPrefix(state, DEFAULT_CATALOG);
+      const validation = validateDraftPrefix(state, DEFAULT_CATALOG, { allowUnknownChampions: series.source !== 'DEMO' });
       if (!validation.ok) {
         sendError(res, 400, 'INVALID_DRAFT', validation.errors.slice(0, 5).join(' '));
         return;
       }
-      sendOk(res, recommendDraft(state, DEFAULT_CATALOG, body.teamId), series.source);
+      sendOk(res, recommendDraft(state, DEFAULT_CATALOG, body.teamId), series.source, validation.warnings);
     } catch (err) {
       sendEngineFailure(res, err);
     }
   });
 
-  app.post('/api/macro', (req, res) => {
+  app.post('/api/macro', standardJson, (req, res) => {
     const body = parseOrReject(res, parseMacroRequest(req.body));
     if (body === null) return;
     if (!body.seriesList.some((s) => s.teamIds.includes(body.teamId))) {
@@ -242,7 +244,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): express.Expres
     }
   });
 
-  app.post('/api/export/brief', (req, res) => {
+  app.post('/api/export/brief', standardJson, (req, res) => {
     const body = parseOrReject(res, parseExportBriefRequest(req.body));
     if (body === null) return;
     const { series, currentGame, teamId } = body;
@@ -256,22 +258,24 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): express.Expres
     }
     try {
       const state = buildFearlessState(series, currentGame, body.ruleset ?? HARD);
-      const validation = validateDraftPrefix(state, DEFAULT_CATALOG);
+      const validation = validateDraftPrefix(state, DEFAULT_CATALOG, { allowUnknownChampions: series.source !== 'DEMO' });
       if (!validation.ok) {
         sendError(res, 400, 'INVALID_DRAFT', validation.errors.slice(0, 5).join(' '));
         return;
       }
-      const recommend = recommendDraft(state, DEFAULT_CATALOG);
-      const macro = buildMacroProfile([series], teamId);
-      const markdown = formatCoachBriefMarkdown(series, macro, recommend);
+      const recommend = recommendDraft(state, DEFAULT_CATALOG, teamId);
+      const macroSeries = body.seriesList ?? [series];
+      const macro = buildMacroProfile(macroSeries, teamId);
+      const macroScopeLabel = macroSeries.length > 1 ? `all ${macroSeries.length} loaded series` : 'active series only';
+      const markdown = formatCoachBriefMarkdown(series, macro, recommend, { state, macroScopeLabel });
       const safeSeries = series.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) || 'series';
-      sendOk(res, { markdown, filename: `riftledger-brief-${safeSeries}-g${currentGame}.md` }, series.source);
+      sendOk(res, { markdown, filename: `riftledger-brief-${safeSeries}-g${currentGame}.md` }, series.source, validation.warnings);
     } catch (err) {
       sendEngineFailure(res, err);
     }
   });
 
-  app.post('/api/import', (req, res) => {
+  app.post('/api/import', importJson, (req, res) => {
     const body = parseOrReject(res, parseImportRequest(req.body));
     if (body === null) return;
     const parsed = parseUpload(body.filename, body.content);
@@ -300,7 +304,7 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): express.Expres
     );
   });
 
-  app.post('/api/grid/series', async (req, res) => {
+  app.post('/api/grid/series', standardJson, async (req, res) => {
     const body = parseOrReject(res, parseGridSeriesRequest(req.body));
     if (body === null) return;
     if (!grid.configured) {

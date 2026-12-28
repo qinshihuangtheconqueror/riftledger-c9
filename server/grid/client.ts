@@ -91,10 +91,10 @@ function isAbortLike(err: unknown): boolean {
   return name === 'TimeoutError' || name === 'AbortError';
 }
 
-/** Never let upstream text echo the key back (defence in depth) and bound its length. */
+/** Never let upstream text echo the key back (redact full text BEFORE bounding length). */
 function sanitize(text: string, apiKey: string): string {
-  const bounded = text.slice(0, 200);
-  return apiKey.length > 0 ? bounded.split(apiKey).join('[redacted]') : bounded;
+  const redacted = apiKey.length > 0 ? text.split(apiKey).join('[redacted]') : text;
+  return redacted.slice(0, 200);
 }
 
 export function createGridClient(options: GridClientOptions): GridClient {
@@ -177,8 +177,8 @@ export function createGridClient(options: GridClientOptions): GridClient {
       return { ok: false, error: gridError('GRID_UPSTREAM', 'GRID returned a non-JSON body.') };
     }
     const errors = typeof json === 'object' && json !== null ? (json as { errors?: unknown }).errors : undefined;
-    const data = typeof json === 'object' && json !== null ? (json as { data?: unknown }).data : undefined;
-    if (Array.isArray(errors) && errors.length > 0 && (data === undefined || data === null)) {
+    // Reject partial GraphQL errors as well so missing draftActions never silently drop Fearless locks.
+    if (Array.isArray(errors) && errors.length > 0) {
       const first: unknown = errors[0];
       const msg = typeof first === 'object' && first !== null && typeof (first as { message?: unknown }).message === 'string'
         ? (first as { message: string }).message

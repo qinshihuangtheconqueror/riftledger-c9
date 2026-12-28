@@ -10,6 +10,7 @@
  */
 import { DEFAULT_CATALOG } from '../../src/data/champions.js';
 import { DRAFT_SEQUENCE, ROLES } from '../../src/domain/constants.js';
+import { describeZodError, parseSeries } from '../../src/domain/schemas.js';
 import type {
   ChampionCatalog,
   ChampionId,
@@ -50,7 +51,15 @@ const asObj = (v: unknown): Obj | null => (typeof v === 'object' && v !== null &
 const asArr = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
 const asStr = (v: unknown): string | null => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : null);
 const asNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-const asCount = (v: unknown): number => Math.max(0, Math.min(400, Math.round(asNum(v) ?? 0)));
+const asInt = (v: unknown): number | null => {
+  if (typeof v === 'number' && Number.isFinite(v)) return Math.trunc(v);
+  if (typeof v === 'string' && /^\s*-?\d+\s*$/.test(v)) {
+    const parsed = Number.parseInt(v.trim(), 10);
+    return Number.isSafeInteger(parsed) ? parsed : null;
+  }
+  return null;
+};
+const asCount = (v: unknown, max = 200): number => Math.max(0, Math.min(max, Math.round(asNum(v) ?? 0)));
 const bounded = (s: string, max: number): string => s.slice(0, max);
 const safeId = (raw: string | null, fallback: string): string => {
   const cleaned = (raw ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
@@ -129,9 +138,9 @@ function rawPlayers(value: unknown): RawPlayer[] {
       id: bounded(asStr(obj.id) ?? `player-${i + 1}`, 128),
       name: bounded(asStr(obj.name) ?? `Player ${i + 1}`, 80) || `Player ${i + 1}`,
       character: obj.character,
-      kills: asCount(obj.kills),
-      deaths: asCount(obj.deaths),
-      assists: asCount(obj.assists),
+      kills: asCount(obj.kills, 200),
+      deaths: asCount(obj.deaths, 200),
+      assists: asCount(obj.assists, 400),
     }];
   });
 }
@@ -170,15 +179,25 @@ function rosterFor(team: { id: string; name: string }, games: readonly RawGame[]
   return { roster: { id: team.id, name: team.name, tag: tagFor(team.name), players }, inferred: sample !== undefined };
 }
 
+function parseSeriesFormat(value: unknown): Series['format'] | null {
+  const raw = asStr(asObj(value)?.name ?? value)?.toLowerCase().trim();
+  if (!raw) return null;
+  if (raw.includes('5') || raw.includes('bo5') || raw.includes('best-of-5') || raw.includes('best_of_5')) return 'BO5';
+  if (raw.includes('3') || raw.includes('bo3') || raw.includes('best-of-3') || raw.includes('best_of_3')) return 'BO3';
+  return null;
+}
+
 type AssembleInput = {
   readonly seriesId: string;
   readonly games: readonly RawGame[];
+  readonly explicitFormat?: Series['format'] | null;
+  readonly seriesFinished?: boolean | null;
   readonly options: AdaptOptions;
   readonly warnings: string[];
   readonly parsedEvents: number;
 };
 
-function assembleSeries({ seriesId, games, options, warnings, parsedEvents }: AssembleInput): AdaptResult {
+function assembleSeries({ seriesId, games, explicitFormat, seriesFinished, options, warnings, parsedEvents }: AssembleInput): AdaptResult {
   const resolve = createChampionResolver(options.catalog ?? DEFAULT_CATALOG);
   const sorted = [...games].sort((a, b) => a.number - b.number);
   const usable = sorted.filter((g) => {
@@ -287,24 +306,35 @@ function assembleSeries({ seriesId, games, options, warnings, parsedEvents }: As
   }
 
   const maxNumber = Math.max(...outGames.map((g) => g.number));
-  const format = maxNumber > 3 ? 'BO5' : 'BO3';
-  warnings.push(`Series format inferred as ${format} from ${outGames.length} game(s); GRID payload does not state best-of.`);
+  let format: Series['format'];
+  if (explicitFormat === 'BO3' || explicitFormat === 'BO5') {
+    format = explicitFormat;
+  } else {
+    // Avoid misclassifying an in-progress 2-0 Bo5 as a finished Bo3 when GRID omits format.
+    format = maxNumber > 3 || seriesFinished === false ? 'BO5' : 'BO3';
+    warnings.push(`Series format inferred as ${format} from ${outGames.length} game(s); GRID payload did not state best-of.`);
+  }
   if (options.patch === undefined) warnings.push('Patch is not present in the GRID payload; recorded as "unknown".');
 
   const kindLabel = options.source === 'GRID_LIVE' ? 'GRID live' : 'GRID file';
+  const candidate: Series = {
+    id: `grid-${seriesId}`,
+    title: bounded(`${teamA.name} vs ${teamB.name} (${kindLabel} ${seriesId})`, 200),
+    patch: options.patch ?? 'unknown',
+    format,
+    teams: [rosterA.roster, rosterB.roster],
+    teamIds: [teamA.id, teamB.id],
+    games: outGames,
+    source: options.source,
+    fetchedAt: options.fetchedAt ?? new Date().toISOString(),
+  };
+  const checked = parseSeries(candidate);
+  if (!checked.success) {
+    return { ok: false, code: 'GRID_SHAPE_UNRECOGNIZED', message: `Adapted GRID series failed schema validation: ${describeZodError(checked.error)}` };
+  }
   return {
     ok: true,
-    series: {
-      id: `grid-${seriesId}`,
-      title: bounded(`${teamA.name} vs ${teamB.name} (${kindLabel} ${seriesId})`, 200),
-      patch: options.patch ?? 'unknown',
-      format,
-      teams: [rosterA.roster, rosterB.roster],
-      teamIds: [teamA.id, teamB.id],
-      games: outGames,
-      source: options.source,
-      fetchedAt: options.fetchedAt ?? new Date().toISOString(),
-    },
+    series: checked.data,
     warnings: capWarnings(warnings),
     parsedEvents,
   };
@@ -356,24 +386,30 @@ export function adaptSeriesState(json: unknown, options: AdaptOptions): AdaptRes
   }
   const warnings: string[] = [];
   const seriesId = safeId(asStr(node.id), 'unknown');
+  const explicitFormat = parseSeriesFormat(node.format);
+  const seriesFinished = typeof node.finished === 'boolean' ? node.finished : null;
   let parsedEvents = 0;
   const games: RawGame[] = asArr(node.games).flatMap((value, idx) => {
     const g = asObj(value);
     if (g === null) return [];
-    const number = asNum(g.sequenceNumber) ?? idx + 1;
+    const number = asInt(g.sequenceNumber) ?? idx + 1;
     const teams = asArr(g.teams).flatMap((t) => {
       const raw = rawTeam(t);
       return raw === null ? [] : [raw];
     });
     const draft = asArr(g.draftActions)
-      .flatMap((a) => (asObj(a) === null ? [] : [asObj(a) as Obj]))
-      .sort((a, b) => (asNum(a.sequenceNumber) ?? 0) - (asNum(b.sequenceNumber) ?? 0))
-      .map((a): RawDraft => {
+      .flatMap((a, actionIdx) => {
+        const obj = asObj(a);
+        return obj === null ? [] : [{ obj, seq: asInt(obj.sequenceNumber) ?? actionIdx + 1, idx: actionIdx }];
+      })
+      .sort((a, b) => a.seq - b.seq || a.idx - b.idx)
+      .map(({ obj: a }): RawDraft => {
         const type = asStr(a.type)?.toLowerCase();
         return {
           kind: type === 'ban' ? 'BAN' : type === 'pick' ? 'PICK' : null,
           drafterId: asStr(asObj(a.drafter)?.id ?? null),
-          character: a.character,
+          // Official GRID Series State uses `draftable`; keep `character` as fallback for custom/legacy files.
+          character: a.draftable ?? a.character,
         };
       });
     const totals: string[] = [];
@@ -382,7 +418,7 @@ export function adaptSeriesState(json: unknown, options: AdaptOptions): AdaptRes
       const parts = asArr(team?.objectives).flatMap((o) => {
         const obj = asObj(o);
         const type = normalizeChampionName(asStr(obj?.type ?? null) ?? '');
-        const count = asCount(obj?.completionCount);
+        const count = asCount(obj?.completionCount, 400);
         parsedEvents += 1;
         return count > 0 ? [`${count} ${OBJECTIVE_TOTAL_LABELS[type] ?? type}`] : [];
       });
@@ -392,7 +428,7 @@ export function adaptSeriesState(json: unknown, options: AdaptOptions): AdaptRes
     return [{ number, started: g.started === true, finished: g.finished === true, teams, draft, objectives: [], objectiveTotals: totals }];
   });
   if (games.length === 0) return { ok: false, code: 'GRID_SERIES_EMPTY', message: 'GRID series contains no games.' };
-  return assembleSeries({ seriesId, games, options, warnings, parsedEvents });
+  return assembleSeries({ seriesId, games, explicitFormat, seriesFinished, options, warnings, parsedEvents });
 }
 
 // ---------------------------------------------------------------------------

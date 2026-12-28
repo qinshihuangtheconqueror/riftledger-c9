@@ -1,6 +1,6 @@
 # RiftLedger — Hard Fearless Draft & Macro Scouting War Room
 
-RiftLedger is a coach-side war room for League of Legends best-of series played under **Hard Fearless** rules. It tracks which champions each game has locked, warns when a team's role pool is about to run out (a "pool cliff"), and ranks bans and picks with a bounded G1–G5 lookahead. It also builds an opponent macro profile (side win rates, first objectives, jungle starts, vision lead times, gold diffs) where **every number carries its sample size, a Wilson 90% interval and a confidence tier**.
+RiftLedger is a coach-side war room for League of Legends best-of series played under **Hard Fearless** rules. It tracks which champions each game has locked, warns when a team's role pool is about to run out (a "pool cliff"), and ranks bans and picks with a bounded G1–G5 lookahead. It also builds an opponent macro profile where **every rate metric carries its sample size, a Wilson 90% interval, and a confidence tier** (alongside median/IQR role gold diffs, median pre-objective vision lead times, and Voidgrubs-vs-Dragon trade ratios).
 
 Built for the Cloud9 x JetBrains hackathon (Category 2) on GRID Esports data schemas. It is an independent hackathon project and is not endorsed by Cloud9, GRID or Riot Games.
 

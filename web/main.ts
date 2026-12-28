@@ -52,6 +52,10 @@ let lastMacro: MacroProfile | null = null;
 let lastWarnings: readonly string[] = [];
 let lastFetchedAt = '';
 let serverMode: 'live' | 'demo' = 'demo';
+let recommendSeq = 0;
+let macroSeq = 0;
+let recLoading = false;
+let uiErrorBanner = '';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -150,6 +154,9 @@ async function loadDemoData(): Promise<void> {
 async function refreshRecommend(): Promise<void> {
   const s = activeSeries();
   if (!s) return;
+  const seq = ++recommendSeq;
+  recLoading = true;
+  renderRecommendations();
   try {
     const res = await fetch('/api/recommend', {
       method: 'POST',
@@ -160,19 +167,36 @@ async function refreshRecommend(): Promise<void> {
         ruleset: activeRuleset,
       }),
     });
-    if (!res.ok) return;
+    if (seq !== recommendSeq) return;
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as { message?: string } | null;
+      uiErrorBanner = `Recommendation failed (HTTP ${res.status}): ${errBody?.message ?? 'Invalid draft state'}`;
+      lastRecommend = null;
+      recLoading = false;
+      renderRecommendations();
+      renderCliffs();
+      return;
+    }
     const env = (await res.json()) as ApiEnvelope<RecommendResponse>;
+    if (seq !== recommendSeq) return;
+    uiErrorBanner = '';
     lastRecommend = env.data;
+    recLoading = false;
     renderRecommendations();
     renderCliffs();
-  } catch {
-    /* keep previous state visible */
+  } catch (err) {
+    if (seq !== recommendSeq) return;
+    uiErrorBanner = `Recommendation request error: ${(err as Error).message}`;
+    recLoading = false;
+    renderRecommendations();
+    renderCliffs();
   }
 }
 
 async function refreshMacro(): Promise<void> {
   const s = activeSeries();
   if (!s || !scoutTeamId) return;
+  const seq = ++macroSeq;
   try {
     const res = await fetch('/api/macro', {
       method: 'POST',
@@ -182,13 +206,22 @@ async function refreshMacro(): Promise<void> {
         teamId: scoutTeamId,
       }),
     });
-    if (!res.ok) return;
+    if (seq !== macroSeq) return;
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as { message?: string } | null;
+      uiErrorBanner = `Macro profile failed (HTTP ${res.status}): ${errBody?.message ?? 'Request rejected'}`;
+      renderCliffs();
+      return;
+    }
     const env = (await res.json()) as ApiEnvelope<MacroProfile>;
+    if (seq !== macroSeq) return;
     lastMacro = env.data;
     renderMacro();
     renderPrepSheet();
-  } catch {
-    /* ignore */
+  } catch (err) {
+    if (seq !== macroSeq) return;
+    uiErrorBanner = `Macro request error: ${(err as Error).message}`;
+    renderCliffs();
   }
 }
 
@@ -213,9 +246,11 @@ function selectSeries(id: string): void {
 function applyChampionToNextSlot(championId: ChampionId): void {
   const s = activeSeries();
   const g = activeGame();
-  if (!s || !g) return;
+  if (!s || !g || g.status === 'FINISHED' || g.status === 'LIVE') return;
   const slot = g.draft.length;
   if (slot >= DRAFT_SEQUENCE.length) return;
+  const { lockedSet } = deriveLocalLocks(s, g.number, activeRuleset);
+  if (lockedSet.has(championId) || g.draft.some((a) => a.championId === championId)) return;
   const spec = DRAFT_SEQUENCE[slot];
   if (!spec) return;
   const side = slotSide(g, slot);
@@ -240,7 +275,7 @@ function applyChampionToNextSlot(championId: ChampionId): void {
 function undoLastDraftAction(): void {
   const s = activeSeries();
   const g = activeGame();
-  if (!s || !g || g.draft.length === 0) return;
+  if (!s || !g || g.status === 'FINISHED' || g.draft.length === 0) return;
   const updatedGame: Game = {
     ...g,
     status: 'DRAFT',
@@ -260,7 +295,7 @@ function undoLastDraftAction(): void {
 function clearCurrentGameDraft(): void {
   const s = activeSeries();
   const g = activeGame();
-  if (!s || !g) return;
+  if (!s || !g || g.status === 'FINISHED') return;
   const updatedGame: Game = { ...g, status: 'DRAFT', draft: [] };
   const idx = seriesList.findIndex((item) => item.id === s.id);
   if (idx >= 0) {
@@ -276,7 +311,7 @@ function clearCurrentGameDraft(): void {
 function toggleFirstPick(): void {
   const s = activeSeries();
   const g = activeGame();
-  if (!s || !g) return;
+  if (!s || !g || g.status === 'FINISHED') return;
   const nextFirst = g.firstPickTeamId === g.blueTeamId ? g.redTeamId : g.blueTeamId;
   // Reset current game draft when changing First Pick order so slot owners stay strictly legal
   const updatedGame: Game = {
@@ -313,16 +348,16 @@ function renderSelectors(): void {
 
   const teamSel = $<HTMLSelectElement>('scout-team-select');
   teamSel.textContent = '';
-  const seen = new Map<string, string>();
-  for (const s of seriesList) {
-    for (const t of s.teams) seen.set(t.id, t.name);
-  }
-  for (const [id, name] of seen) {
-    const opt = document.createElement('option');
-    opt.value = id;
-    opt.textContent = name;
-    if (id === scoutTeamId) opt.selected = true;
-    teamSel.append(opt);
+  const current = activeSeries();
+  if (current) {
+    if (!current.teamIds.includes(scoutTeamId)) scoutTeamId = current.teamIds[1] ?? current.teamIds[0];
+    for (const t of current.teams) {
+      const opt = document.createElement('option');
+      opt.value = t.id;
+      opt.textContent = t.name;
+      if (t.id === scoutTeamId) opt.selected = true;
+      teamSel.append(opt);
+    }
   }
 
   const s = activeSeries();
@@ -370,6 +405,11 @@ function renderFearlessBoard(): void {
     });
     tabs.append(btn);
   }
+
+  const isFinished = g.status === 'FINISHED';
+  $<HTMLButtonElement>('btn-undo-slot').disabled = isFinished || g.draft.length === 0;
+  $<HTMLButtonElement>('btn-reset-game').disabled = isFinished || g.draft.length === 0;
+  $<HTMLButtonElement>('btn-toggle-first-pick').disabled = isFinished;
 
   $('series-score-tag').textContent = `${wins0} – ${wins1}`;
   $('blue-team-name').textContent = `${teamName(s, g.blueTeamId)} (BLUE)`;
@@ -487,9 +527,10 @@ function renderChampionCatalog(lockedSet: Set<ChampionId>, game: Game): void {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'champ-btn';
+    btn.setAttribute('role', 'listitem');
     const isLocked = lockedSet.has(c.id);
     const isUsed = usedInGame.has(c.id);
-    btn.disabled = draftFull || isLocked || isUsed;
+    btn.disabled = game.status === 'FINISHED' || game.status === 'LIVE' || draftFull || isLocked || isUsed;
     btn.title = isLocked
       ? `${c.name} — Fearless locked from prior game`
       : isUsed
@@ -512,7 +553,17 @@ function renderRecommendations(): void {
   const list = $('rec-list');
   list.textContent = '';
   const rec = lastRecommend;
-  if (!rec) return;
+  const s = activeSeries();
+  const g = activeGame();
+  if (!rec) {
+    if (recLoading) {
+      const loading = document.createElement('div');
+      loading.className = 'hint';
+      loading.textContent = 'Computing deterministic Fearless horizon…';
+      list.append(loading);
+    }
+    return;
+  }
 
   $('compute-chip').textContent = `ENGINE: ${rec.computeMs.toFixed(1)} ms`;
   if (rec.recommendations.length === 0) {
@@ -522,6 +573,10 @@ function renderRecommendations(): void {
     list.append(empty);
     return;
   }
+
+  const lockedSet = s && g ? deriveLocalLocks(s, g.number, activeRuleset).lockedSet : new Set<ChampionId>();
+  const usedSet = new Set(g?.draft.map((a) => a.championId) ?? []);
+  const closed = !g || g.status === 'FINISHED' || g.status === 'LIVE' || g.draft.length >= DRAFT_SEQUENCE.length;
 
   for (const item of rec.recommendations) {
     const row = document.createElement('div');
@@ -537,7 +592,8 @@ function renderRecommendations(): void {
     title.textContent = `${item.action} ${item.championName}${item.role ? ` (${item.role})` : ''}`;
     const meta = document.createElement('div');
     meta.className = 'rec-meta';
-    meta.textContent = `Syn ${(item.components.synergy * 100).toFixed(0)} · Flex ${(item.components.flex * 100).toFixed(0)} · Pinch ${(item.components.pinchBan * 100).toFixed(0)} · Horizon ${(item.components.horizon * 100).toFixed(0)}`;
+    // Engine components are already normalized on a 0-100 scale.
+    meta.textContent = `Syn ${item.components.synergy.toFixed(0)} · Flex ${item.components.flex.toFixed(0)} · Pinch ${item.components.pinchBan.toFixed(0)} · Horizon ${item.components.horizon.toFixed(0)}`;
     const reasons = document.createElement('div');
     reasons.className = 'rec-reasons';
     reasons.textContent = item.reasons.join(' · ');
@@ -547,6 +603,7 @@ function renderRecommendations(): void {
     btn.type = 'button';
     btn.className = 'btn btn-primary';
     btn.textContent = `Lock ${item.action}`;
+    btn.disabled = recLoading || closed || lockedSet.has(item.championId) || usedSet.has(item.championId);
     btn.addEventListener('click', () => applyChampionToNextSlot(item.championId));
 
     row.append(score, body, btn);
@@ -558,7 +615,14 @@ function renderCliffs(): void {
   const rec = lastRecommend;
   const s = activeSeries();
   const g = activeGame();
-  if (!rec || !s || !g) return;
+  const warnBox = $('engine-warnings');
+  if (!rec || !s || !g) {
+    if (uiErrorBanner) {
+      warnBox.hidden = false;
+      warnBox.textContent = uiErrorBanner;
+    }
+    return;
+  }
 
   $('pei-self-val').textContent = `${rec.selfPei.toFixed(1)}%`;
   $('pei-self-bar').style.width = `${Math.min(100, Math.max(0, rec.selfPei))}%`;
@@ -593,10 +657,10 @@ function renderCliffs(): void {
     ul.append(li);
   }
 
-  const warnBox = $('engine-warnings');
-  if (rec.warnings.length > 0) {
+  const combinedWarnings = [...(uiErrorBanner ? [uiErrorBanner] : []), ...rec.warnings];
+  if (combinedWarnings.length > 0) {
     warnBox.hidden = false;
-    warnBox.textContent = rec.warnings.join(' · ');
+    warnBox.textContent = combinedWarnings.join(' · ');
   } else {
     warnBox.hidden = true;
   }
@@ -748,7 +812,7 @@ function renderPrepSheet(): void {
 
     const src = document.createElement('div');
     src.className = 'prep-sources';
-    src.textContent = `Source games: ${b.sourceGameIds.length > 0 ? b.sourceGameIds.join(', ') : 'Catalog comfort model'}`;
+    src.textContent = `Source games: ${b.sourceGameIds.length > 0 ? b.sourceGameIds.join(', ') : 'none (no observations)'}`;
 
     card.append(head, p, callout, src);
     wrap.append(card);
@@ -860,9 +924,10 @@ async function exportBriefMarkdown(): Promise<void> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         series: s,
+        seriesList,
         currentGame: activeGameNumber,
         ruleset: activeRuleset,
-        teamId: scoutTeamId || s.teamIds[1],
+        teamId: s.teamIds.includes(scoutTeamId) ? scoutTeamId : s.teamIds[1],
       }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -879,18 +944,31 @@ async function exportBriefMarkdown(): Promise<void> {
 // ---------------------------------------------------------------------------
 
 function wireEvents(): void {
-  document.querySelectorAll<HTMLButtonElement>('.tab').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      const target = tab.dataset.view ?? 'fearless';
-      document.querySelectorAll<HTMLButtonElement>('.tab').forEach((t) => {
-        const isMe = t === tab;
-        t.classList.toggle('active', isMe);
-        t.setAttribute('aria-selected', String(isMe));
-      });
-      document.querySelectorAll<HTMLElement>('.view').forEach((v) => {
-        v.hidden = v.id !== `view-${target}`;
-        v.classList.toggle('active', !v.hidden);
-      });
+  const tabButtons = [...document.querySelectorAll<HTMLButtonElement>('.tab')];
+  const activateTab = (tab: HTMLButtonElement) => {
+    const target = tab.dataset.view ?? 'fearless';
+    tabButtons.forEach((t) => {
+      const isMe = t === tab;
+      t.classList.toggle('active', isMe);
+      t.setAttribute('aria-selected', String(isMe));
+      t.setAttribute('tabindex', isMe ? '0' : '-1');
+    });
+    document.querySelectorAll<HTMLElement>('.view').forEach((v) => {
+      v.hidden = v.id !== `view-${target}`;
+      v.classList.toggle('active', !v.hidden);
+    });
+  };
+  tabButtons.forEach((tab, idx) => {
+    tab.addEventListener('click', () => activateTab(tab));
+    tab.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + tabButtons.length) % tabButtons.length;
+      const nextTab = tabButtons[nextIdx];
+      if (nextTab) {
+        activateTab(nextTab);
+        nextTab.focus();
+      }
     });
   });
 

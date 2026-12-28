@@ -7,7 +7,9 @@ export function deriveFearlessLocks(series: Series, currentGame: 1|2|3|4|5, rule
   const lockedByGame: Record<number, readonly ChampionId[]> = {};
   const all = new Set<ChampionId>();
   if (ruleset.mode !== 'NONE') {
-    const start = ruleset.mode === 'CUSTOM' ? ruleset.resetBeforeGame ?? 1 : 1;
+    // Under CUSTOM, lockouts accumulate identically to HARD until `currentGame` reaches `resetBeforeGame`.
+    const resetAt = ruleset.mode === 'CUSTOM' ? ruleset.resetBeforeGame : undefined;
+    const start = resetAt !== undefined && currentGame >= resetAt ? resetAt : 1;
     for (const game of [...series.games].sort((a,b) => a.number-b.number)) {
       if (game.number < start || game.number >= currentGame) continue;
       const picks = [...new Set(game.draft.filter(a => a.kind === 'PICK').map(a => a.championId))].sort();
@@ -35,11 +37,13 @@ export function getSlotOwner(game: Game, slot: number): SlotOwner | null {
   const teamId = spec.orderTeam === 'FIRST' ? game.firstPickTeamId : second;
   return {slot,teamId,side:teamId === game.blueTeamId ? 'BLUE' : 'RED',kind:spec.kind,phase:spec.phase,label:spec.label};
 }
-export type DraftValidation = { readonly ok: boolean; readonly errors: readonly string[] };
-export function validateDraftPrefix(state: FearlessSeriesState, catalog: ChampionCatalog): DraftValidation {
+export type DraftValidation = { readonly ok: boolean; readonly errors: readonly string[]; readonly warnings: readonly string[] };
+export type DraftValidationOptions = { readonly allowUnknownChampions?: boolean };
+export function validateDraftPrefix(state: FearlessSeriesState, catalog: ChampionCatalog, options: DraftValidationOptions = {}): DraftValidation {
   const game = state.series.games.find(g => g.number === state.currentGame);
-  if (!game) return {ok:false,errors:['Current game is missing.']};
+  if (!game) return {ok:false,errors:['Current game is missing.'],warnings:[]};
   const errors: string[] = [];
+  const warnings: string[] = [];
   const known = new Set(catalog.champions.map(c => c.id));
   const locked = new Set(deriveFearlessLocks(state.series,state.currentGame,state.ruleset).lockedChampionIds);
   const used = new Set<string>();
@@ -50,12 +54,18 @@ export function validateDraftPrefix(state: FearlessSeriesState, catalog: Champio
       if (action.slot !== index) errors.push(`Slot ${index}: action slot must equal its prefix index.`);
       if (action.kind !== owner.kind || action.teamId !== owner.teamId || action.side !== owner.side) errors.push(`Slot ${index}: kind, team or side does not match draft order.`);
     }
-    if (!known.has(action.championId)) errors.push(`Unknown champion: ${action.championId}.`);
+    if (!known.has(action.championId)) {
+      if (options.allowUnknownChampions) {
+        warnings.push(`Out-of-catalog champion "${action.championId}" is tracked for Fearless locks but excluded from comfort/synergy scoring.`);
+      } else {
+        errors.push(`Unknown champion: ${action.championId}.`);
+      }
+    }
     if (used.has(action.championId)) errors.push(`Duplicate champion: ${action.championId}.`);
     if (locked.has(action.championId)) errors.push(`Fearless-locked champion: ${action.championId}.`);
     used.add(action.championId);
   });
-  return {ok:errors.length === 0,errors};
+  return {ok:errors.length === 0,errors,warnings};
 }
 export function applyDraftAction(state: FearlessSeriesState, championId: ChampionId, catalog: ChampionCatalog): FearlessSeriesState {
   const fresh = buildFearlessState(state.series,state.currentGame,state.ruleset);
@@ -101,17 +111,38 @@ function legalChampions(state: FearlessSeriesState, catalog: ChampionCatalog): r
   const unavailable = new Set([...deriveFearlessLocks(state.series,state.currentGame,state.ruleset).lockedChampionIds,...(game?.draft.map(a => a.championId) ?? [])]);
   return catalog.champions.filter(c => !unavailable.has(c.id)).sort((a,b) => a.id.localeCompare(b.id,'en'));
 }
+/**
+ * Next-game Fearless pool projection: bans NEVER carry over across games, so only prior
+ * Fearless locks + current-game PICKS shrink the next game's pool (zero carryover under NONE
+ * or right at a CUSTOM reset game). On the final game of the series, inspects the active game.
+ */
+function projectedPoolForCliffs(state: FearlessSeriesState, catalog: ChampionCatalog): { readonly champions: readonly ChampionMeta[]; readonly projectedGame: number; readonly isFinalGame: boolean } {
+  const maxGames = state.series.format === 'BO3' ? 3 : 5;
+  const game = state.series.games.find(g => g.number === state.currentGame);
+  const isFinalGame = state.currentGame >= maxGames;
+  if (isFinalGame) {
+    return { champions: legalChampions(state, catalog), projectedGame: maxGames, isFinalGame: true };
+  }
+  const projectedGame = state.currentGame + 1;
+  if (state.ruleset.mode === 'NONE' || (state.ruleset.mode === 'CUSTOM' && state.ruleset.resetBeforeGame === projectedGame)) {
+    return { champions: [...catalog.champions].sort((a, b) => a.id.localeCompare(b.id, 'en')), projectedGame, isFinalGame: false };
+  }
+  const historical = deriveFearlessLocks(state.series, state.currentGame, state.ruleset).lockedChampionIds;
+  const currentPicks = (game?.draft ?? []).filter(a => a.kind === 'PICK').map(a => a.championId);
+  const unavailable = new Set([...historical, ...currentPicks]);
+  return { champions: catalog.champions.filter(c => !unavailable.has(c.id)).sort((a, b) => a.id.localeCompare(b.id, 'en')), projectedGame, isFinalGame: false };
+}
 export type CliffOptions = { readonly minComfort?: number; readonly cliffThreshold?: number };
 export function detectPoolCliffs(state: FearlessSeriesState, catalog: ChampionCatalog, options: CliffOptions = {}): readonly PoolCliffAlert[] {
-  const legal = legalChampions(state,catalog);
+  const { champions: pool, projectedGame, isFinalGame } = projectedPoolForCliffs(state, catalog);
   const threshold = options.cliffThreshold ?? 3;
-  const projectedGame = Math.min(5,state.currentGame+1);
   const result: PoolCliffAlert[] = [];
   for (const team of state.series.teams) for (const role of ROLES) {
-    const remaining = legal.filter(c => comfort(catalog,team.id,c,role) >= (options.minComfort ?? .65));
+    const remaining = pool.filter(c => comfort(catalog,team.id,c,role) >= (options.minComfort ?? .65));
     const severity = remaining.length < threshold ? 'CLIFF' : remaining.length === threshold ? 'WATCH' : 'OK';
     const target = remaining.map(c => c.name).slice(0,3).join(', ') || `${role} alternatives`;
-    result.push({teamId:team.id,teamName:team.name,role,playerName:team.players[role].name,remainingViable:remaining.length,remainingChampionIds:remaining.map(c => c.id),severity,projectedGame,recommendation:team.id === state.series.teamIds[0] ? `Protect / Save ${target} for Game ${projectedGame}` : `Target-ban / deny ${target} to trigger cliff`});
+    const horizonLabel = isFinalGame ? `Game ${projectedGame} decider` : `Game ${projectedGame}`;
+    result.push({teamId:team.id,teamName:team.name,role,playerName:team.players[role].name,remainingViable:remaining.length,remainingChampionIds:remaining.map(c => c.id),severity,projectedGame,recommendation:team.id === state.series.teamIds[0] ? `Protect / Save ${target} for ${horizonLabel}` : `Target-ban / deny ${target} to trigger cliff`});
   }
   const priority = {CLIFF:0,WATCH:1,OK:2};
   return result.sort((a,b) => priority[a.severity]-priority[b.severity] || a.teamId.localeCompare(b.teamId,'en') || ROLES.indexOf(a.role)-ROLES.indexOf(b.role));
@@ -136,6 +167,28 @@ function assignedRoles(picks: readonly ChampionMeta[]): ReadonlyMap<ChampionId,R
   }
   visit(0,new Set(),new Map(),0);
   return chosen;
+}
+
+/** Bipartite matching check: verifies distinct remaining legal champions can fill every open role. */
+function canCoverOpenRoles(openRoles: readonly Role[], remainingPool: readonly ChampionMeta[]): boolean {
+  if (openRoles.length === 0) return true;
+  const usedIds = new Set<ChampionId>();
+  const ordered = [...openRoles].sort((a, b) =>
+    remainingPool.filter(c => (c.roleViability[a] ?? 0) > 0).length -
+    remainingPool.filter(c => (c.roleViability[b] ?? 0) > 0).length,
+  );
+  function match(idx: number): boolean {
+    const role = ordered[idx];
+    if (!role) return true;
+    for (const champ of remainingPool) {
+      if (usedIds.has(champ.id) || (champ.roleViability[role] ?? 0) <= 0) continue;
+      usedIds.add(champ.id);
+      if (match(idx + 1)) return true;
+      usedIds.delete(champ.id);
+    }
+    return false;
+  }
+  return match(0);
 }
 
 /** Greedy bounded continuation: fill rarest unfilled role first, choosing highest
@@ -193,46 +246,75 @@ export function recommendDraft(state: FearlessSeriesState, catalog: ChampionCata
     warnings.push(!game ? 'Current game is missing.' : fresh.complete ? 'Series is complete.' : game.status === 'FINISHED' ? 'Current game is finished.' : game.status === 'LIVE' ? 'Current game is live; draft is closed.' : 'Draft is complete.');
     return {legalCount:legal.length,activeTeamId:null,activeSide:null,nextActionKind:null,nextSlotLabel:null,selfPei:self.pei,opponentPei:enemy.pei,recommendations:[],cliffs,warnings,computeMs:performance.now()-started};
   }
-  const validation = validateDraftPrefix(fresh,catalog);
+  const validation = validateDraftPrefix(fresh,catalog,{allowUnknownChampions:fresh.series.source !== 'DEMO'});
   if (!validation.ok) return {legalCount:legal.length,activeTeamId:null,activeSide:null,nextActionKind:null,nextSlotLabel:null,selfPei:self.pei,opponentPei:enemy.pei,recommendations:[],cliffs,warnings:[...warnings,...validation.errors],computeMs:performance.now()-started};
+  warnings.push(...validation.warnings);
   const ownPicks = game.draft.filter(a => a.kind === 'PICK' && a.teamId === perspective).flatMap(a => {const c=getChampionById(catalog,a.championId);return c ? [c] : [];});
-  const occupied = new Set(assignedRoles(ownPicks).values());
+  const oppPicks = game.draft.filter(a => a.kind === 'PICK' && a.teamId === opponent).flatMap(a => {const c=getChampionById(catalog,a.championId);return c ? [c] : [];});
+  const oppOccupied = new Set(assignedRoles(oppPicks).values());
   const enemyCounts = ROLES.map(role => ({role,count:legal.filter(c => comfort(catalog,opponent,c,role) >= .65).length}));
+  const ownCounts = ROLES.map(role => ({role,count:legal.filter(c => comfort(catalog,perspective,c,role) >= .65).length}));
   const minEnemy = Math.min(...enemyCounts.filter(r => r.count > 0).map(r => r.count));
-  let baseline = 0;
-  for (const c of catalog.champions) for (const r of ROLES) baseline += comfort(catalog,perspective,c,r);
-  // Components in [0,100]: PE=60*best own comfort +40*(1-5*lostMass/baseline),
-  // PB=max(100*enemyComfort/count) over the opponent's thinnest positive pools,
-  // F=100*sum(role viability)/5; Syn=40*normalized mean pair synergy +
-  // 30*damage balance +15*engage coverage +15*frontline coverage.
-  // Immediate = .30 PE + .25 PB + .15 F + .30 Syn. Top 12 enter lookahead.
-  // Final = .24 PE + .20 PB + .12 F + .24 Syn + .20 H; all rounded to 2dp.
+  let ownBaseline = 0;
+  let oppBaseline = 0;
+  for (const c of catalog.champions) for (const r of ROLES) {
+    ownBaseline += comfort(catalog,perspective,c,r);
+    oppBaseline += comfort(catalog,opponent,c,r);
+  }
+  const compSynergyScore = (basePicks: readonly ChampionMeta[], candidate: ChampionMeta): number => {
+    const pairs = basePicks.length ? basePicks.reduce((sum,c) => sum+getPairSynergy(catalog,c.id,candidate.id),0)/basePicks.length : 0;
+    const composition = [...basePicks,candidate];
+    const ap = composition.reduce((sum,c) => sum+c.apRatio,0)/composition.length;
+    return 40*(pairs+1)/2+30*(1-Math.abs(ap-.5)*2)+15*Math.max(...composition.map(c => c.engage))+15*Math.max(...composition.map(c => c.frontline));
+  };
   const candidates = legal.flatMap(champion => {
     const roles = ROLES.filter(r => (champion.roleViability[r] ?? 0) > 0);
-    const availableRoles = roles.filter(r => !occupied.has(r));
-    const assignment = owner.kind === 'PICK' ? assignedRoles([...ownPicks,champion]) : null;
-    if (assignment && assignment.size !== ownPicks.length+1) return [];
-    const role = assignment ? assignment.get(champion.id) ?? null : [...roles].sort((a,b) => {
+    if (owner.kind === 'PICK') {
+      const assignment = assignedRoles([...ownPicks,champion]);
+      if (assignment.size !== ownPicks.length+1) return [];
+      const openAfter = ROLES.filter(r => !new Set(assignment.values()).has(r));
+      const remainingPool = legal.filter(c => c.id !== champion.id);
+      if (remainingPool.length >= openAfter.length && !canCoverOpenRoles(openAfter, remainingPool)) return [];
+      const role = assignment.get(champion.id) ?? null;
+      const mass = ROLES.reduce((sum,r) => sum+comfort(catalog,perspective,champion,r),0);
+      const bestComfort = role ? comfort(catalog,perspective,champion,role) : 0;
+      const poolExhaustion = clamp(60*bestComfort+40*(ownBaseline === 0 ? 0 : clamp(1-5*mass/ownBaseline,1)));
+      const pinchBan = Math.max(0,...enemyCounts.filter(r => r.count > 0 && r.count <= minEnemy+1).map(r => 100*comfort(catalog,opponent,champion,r.role)/r.count));
+      const flex = 100*ROLES.reduce((sum,r) => sum+(champion.roleViability[r] ?? 0),0)/5;
+      const synergy = compSynergyScore(ownPicks, champion);
+      const components = {poolExhaustion:round(poolExhaustion),pinchBan:round(pinchBan),flex:round(flex),synergy:round(synergy),horizon:0};
+      const immediate = .30*components.poolExhaustion+.25*components.pinchBan+.15*components.flex+.30*components.synergy;
+      return [{champion,role,components,immediate}];
+    }
+    // BAN action: score against the OPPONENT's comfort, open roles, and existing picks (never ban own synergy!).
+    const oppOpenRoles = roles.filter(r => !oppOccupied.has(r));
+    const candidateOppRoles = oppOpenRoles.length > 0 ? oppOpenRoles : roles;
+    const role = [...candidateOppRoles].sort((a,b) => {
       const deny = (r: Role) => comfort(catalog,opponent,champion,r)/(enemyCounts.find(e => e.role === r)?.count || 1);
       return deny(b)-deny(a) || ROLES.indexOf(a)-ROLES.indexOf(b);
     })[0] ?? null;
-    const mass = ROLES.reduce((sum,r) => sum+comfort(catalog,perspective,champion,r),0);
-    const bestComfort = assignment && role ? comfort(catalog,perspective,champion,role) : Math.max(0,...availableRoles.map(r => comfort(catalog,perspective,champion,r)));
-    const poolExhaustion = clamp(60*bestComfort+40*(baseline === 0 ? 0 : clamp(1-5*mass/baseline,1)));
-    const pinchBan = Math.max(0,...enemyCounts.filter(r => r.count > 0 && r.count <= minEnemy+1).map(r => 100*comfort(catalog,opponent,champion,r.role)/r.count));
+    const oppMass = ROLES.reduce((sum,r) => sum+comfort(catalog,opponent,champion,r),0);
+    const bestOppComfort = Math.max(0,...candidateOppRoles.map(r => comfort(catalog,opponent,champion,r)));
+    const poolExhaustion = clamp(70*bestOppComfort+30*(oppBaseline === 0 ? 0 : clamp(5*oppMass/oppBaseline,1)));
+    const rawPinch = Math.max(0,...enemyCounts.filter(r => r.count > 0 && candidateOppRoles.includes(r.role)).map(r => 100*comfort(catalog,opponent,champion,r.role)/r.count));
+    const selfHarm = Math.max(0,...ownCounts.filter(r => r.count > 0 && r.count <= 2).map(r => 35*comfort(catalog,perspective,champion,r.role)/r.count));
+    const pinchBan = clamp(rawPinch - selfHarm);
     const flex = 100*ROLES.reduce((sum,r) => sum+(champion.roleViability[r] ?? 0),0)/5;
-    const pairs = ownPicks.length ? ownPicks.reduce((sum,c) => sum+getPairSynergy(catalog,c.id,champion.id),0)/ownPicks.length : 0;
-    const composition = [...ownPicks,champion];
-    const ap = composition.reduce((sum,c) => sum+c.apRatio,0)/composition.length;
-    const synergy = 40*(pairs+1)/2+30*(1-Math.abs(ap-.5)*2)+15*Math.max(...composition.map(c => c.engage))+15*Math.max(...composition.map(c => c.frontline));
+    const synergy = compSynergyScore(oppPicks, champion);
     const components = {poolExhaustion:round(poolExhaustion),pinchBan:round(pinchBan),flex:round(flex),synergy:round(synergy),horizon:0};
-    const immediate = .30*components.poolExhaustion+.25*components.pinchBan+.15*components.flex+.30*components.synergy;
+    const immediate = .30*components.poolExhaustion+.35*components.pinchBan+.10*components.flex+.25*components.synergy;
     return [{champion,role,components,immediate}];
   }).sort((a,b) => b.immediate-a.immediate || a.champion.id.localeCompare(b.champion.id,'en') || ROLES.indexOf(a.role ?? 'TOP')-ROLES.indexOf(b.role ?? 'TOP')).slice(0,12);
   if (!candidates.length && legal.length) warnings.push('No role-feasible candidates remain for the scoring perspective.');
   const recommendations: CoachRecommendation[] = candidates.map(({champion,role,components}) => {
     const scored = {...components,horizon:round(horizonScore(fresh,catalog,game,champion,owner.kind,owner.teamId,perspective))};
-    return {championId:champion.id,championName:champion.name,action:owner.kind,role,score:round(.24*scored.poolExhaustion+.20*scored.pinchBan+.12*scored.flex+.24*scored.synergy+.20*scored.horizon),components:scored,reasons:[`${role ?? 'Flex'} ${owner.kind.toLowerCase()}: pool conservation ${scored.poolExhaustion.toFixed(1)}/100.`,`Opponent pinch ${scored.pinchBan.toFixed(1)}/100; future role coverage ${scored.horizon.toFixed(1)}%.`]};
+    const finalScore = owner.kind === 'PICK'
+      ? round(.24*scored.poolExhaustion+.20*scored.pinchBan+.12*scored.flex+.24*scored.synergy+.20*scored.horizon)
+      : round(.28*scored.poolExhaustion+.32*scored.pinchBan+.10*scored.flex+.20*scored.synergy+.10*scored.horizon);
+    const reasons = owner.kind === 'PICK'
+      ? [`${role ?? 'Flex'} pick: pool conservation ${scored.poolExhaustion.toFixed(1)}/100; comp synergy ${scored.synergy.toFixed(1)}/100.`, `Opponent deny ${scored.pinchBan.toFixed(1)}/100; future role coverage ${scored.horizon.toFixed(1)}%.`]
+      : [`Target-ban (${role ?? 'Flex'}): denies opponent comfort ${scored.poolExhaustion.toFixed(1)}/100; pinch pressure ${scored.pinchBan.toFixed(1)}/100.`, `Disrupts opponent comp synergy (${scored.synergy.toFixed(1)}/100); series horizon ${scored.horizon.toFixed(1)}%.`];
+    return {championId:champion.id,championName:champion.name,action:owner.kind,role,score:finalScore,components:scored,reasons};
   }).sort((a,b) => b.score-a.score || a.championId.localeCompare(b.championId,'en') || ROLES.indexOf(a.role ?? 'TOP')-ROLES.indexOf(b.role ?? 'TOP')).slice(0,8);
   return {legalCount:legal.length,activeTeamId:owner.teamId,activeSide:owner.side,nextActionKind:owner.kind,nextSlotLabel:owner.label,selfPei:self.pei,opponentPei:enemy.pei,recommendations,cliffs,warnings,computeMs:performance.now()-started};
 }

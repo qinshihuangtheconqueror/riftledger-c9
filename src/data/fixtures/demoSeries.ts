@@ -247,7 +247,7 @@ const SERIES_SPECS: readonly SeriesSpec[] = [
         firstPicks: 'hwei/M kaisa/A taliyah/J rakan/S sylas/T',
         secondPicks: 'corki/M lucian/A wukong/J zyra/S rumble/T',
         macro: {
-          grubs: ['B', 359], drakes: 'RRBR', firstDrakeAt: 452, herald: ['B', 'TOP'], barons: 'R',
+          grubs: ['B', 364], drakes: 'RRBR', firstDrakeAt: 452, herald: ['B', 'TOP'], barons: 'R',
           towers: 'BT RB RM BT RB RM RT', start: ['TOP_SIDE', 'BOT_SIDE'],
           ganks: [['TOP', 171], ['BOT', 222]], wardLead: [70, 46],
         },
@@ -576,9 +576,9 @@ function gridDraftActions(game: GridSampleGame) {
     const team = slotSpec.orderTeam === 'FIRST' ? firstTeam : secondTeam;
     return {
       type: slotSpec.kind === 'BAN' ? 'ban' : 'pick',
-      sequenceNumber: slotSpec.slot + 1,
+      sequenceNumber: String(slotSpec.slot + 1),
       drafter: { id: team.id, type: 'team' },
-      character: { id: `char-${name.toLowerCase().replace(/[^a-z0-9]/g, '')}`, name },
+      draftable: { id: `char-${name.toLowerCase().replace(/[^a-z0-9]/g, '')}`, type: 'champion', name },
     };
   });
 }
@@ -610,6 +610,7 @@ export const SAMPLE_GRID_STATE = {
   data: {
     seriesState: {
       id: 'sample-0001',
+      format: 'best-of-5',
       started: true,
       finished: false,
       games: GRID_SAMPLE_GAMES.map((game) => ({
@@ -657,7 +658,7 @@ export const SAMPLE_GRID_EVENTS_JSONL: string = (() => {
     line(-300 + i * 10, {
       type: action.type === 'ban' ? 'team-banned-character' : 'team-picked-character',
       actor: { type: 'team', id: action.drafter.id },
-      target: { type: 'character', id: action.character.id, name: action.character.name },
+      target: { type: 'character', id: action.draftable.id, name: action.draftable.name },
     });
   });
   line(0, {

@@ -1,5 +1,5 @@
 import { ROLES } from '../domain/constants.js';
-import type { ConfidenceTier, HeatmapPoint, MacroProfile, PrepSheetBullet, RateMetric, RecommendResponse, Series, TeamId } from '../domain/types.js';
+import type { ConfidenceTier, FearlessSeriesState, HeatmapPoint, MacroProfile, PrepSheetBullet, RateMetric, RecommendResponse, Series, TeamId } from '../domain/types.js';
 import { buildFearlessState } from './fearlessEngine.js';
 
 const unit = (value: number): number => Math.max(0,Math.min(1,value));
@@ -142,19 +142,27 @@ export function buildMacroProfile(seriesList: readonly Series[], teamId: TeamId,
 const cell = (value: string): string => value.replaceAll('|','\\|').replace(/[\r\n]/g,' ');
 const percent = (value: number | null): string => value === null ? 'unknown' : `${(100*value).toFixed(1)}%`;
 const metricLine = (name: string, metric: RateMetric): string => `| ${name} | ${percent(metric.rate)} | ${metric.count}/${metric.total} | ${metric.ciLow === null ? 'unknown' : `${percent(metric.ciLow)}–${percent(metric.ciHigh)}`} | ${metric.confidence} |`;
-export function formatCoachBriefMarkdown(series: Series, macro: MacroProfile, recommend: RecommendResponse): string {
+export type CoachBriefOptions = {
+  readonly state?: FearlessSeriesState;
+  readonly macroScopeLabel?: string;
+};
+export function formatCoachBriefMarkdown(series: Series, macro: MacroProfile, recommend: RecommendResponse, options: CoachBriefOptions = {}): string {
   const current = series.games.find(g => g.status === 'DRAFT' || g.status === 'PENDING') ?? series.games[series.games.length-1];
-  const state = buildFearlessState(series,current?.number ?? 1);
+  const state = options.state ?? buildFearlessState(series,current?.number ?? 1);
+  const rulesLabel = state.ruleset.mode === 'CUSTOM' && state.ruleset.resetBeforeGame !== undefined
+    ? `CUSTOM (reset before Game ${state.ruleset.resetBeforeGame}) rules`
+    : `${state.ruleset.mode} rules`;
+  const scopeLabel = options.macroScopeLabel ?? 'active series only';
   const lines = [
     `# Coach brief: ${cell(series.title)}`,'',
     `Series score: ${cell(series.teams[0].name)} ${state.wins[0]}–${state.wins[1]} ${cell(series.teams[1].name)} (${series.format}, patch ${cell(series.patch)}).`,'',
-    '## Fearless locks',`Game ${state.currentGame}; HARD rules. Locked champions: ${state.lockedChampionIds.join(', ') || 'none'}.`,
+    '## Fearless locks',`Game ${state.currentGame}; ${rulesLabel}. Locked champions: ${state.lockedChampionIds.join(', ') || 'none'}.`,
     `Pool exhaustion: self ${recommend.selfPei.toFixed(1)}%; opponent ${recommend.opponentPei.toFixed(1)}%.`,'',
     '## Pool cliff alerts',...recommend.cliffs.map(c => `- ${c.severity}: ${cell(c.teamName)} / ${c.role} / ${cell(c.playerName)} — ${c.remainingViable} remaining. ${cell(c.recommendation)}`),'',
     '## Top recommendations','| Champion | Action | Role | Score | PE | PB | Flex | Synergy | Horizon |','| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |',
     ...recommend.recommendations.map(r => `| ${cell(r.championName)} | ${r.action} | ${r.role ?? 'Flex'} | ${r.score.toFixed(2)} | ${r.components.poolExhaustion} | ${r.components.pinchBan} | ${r.components.flex} | ${r.components.synergy} | ${r.components.horizon} |`),
     ...(recommend.recommendations.length ? [] : ['No active draft recommendations.']),'',
-    `## Macro KPIs: ${cell(macro.teamName)}`,`Finished-game sample: n=${macro.sampleGames}; patch filter: ${cell(macro.patchFilter ?? 'all')}. Confidence uses independent games; intervals are Wilson 90%.`,
+    `## Macro KPIs: ${cell(macro.teamName)}`,`Finished-game sample: n=${macro.sampleGames} (${cell(scopeLabel)}); patch filter: ${cell(macro.patchFilter ?? 'all')}. Rate metrics carry Wilson 90% intervals; gold diffs use median/IQR; vision uses median lead.`,
     '| Metric | Rate | n (success/observed) | 90% CI | Confidence |','| --- | ---: | ---: | --- | --- |',
     metricLine('Blue-side wins',macro.blueSideWinRate),metricLine('Red-side wins',macro.redSideWinRate),metricLine('First objective',macro.firstObjectiveRate),metricLine('Bot-side jungle start',macro.botStartRate),
     ...(['TOP','MID','BOT'] satisfies readonly ('TOP'|'MID'|'BOT')[]).map(lane => metricLine(`First gank ${lane}`,macro.firstGankLaneDist[lane])),

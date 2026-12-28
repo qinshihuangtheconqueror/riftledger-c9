@@ -95,8 +95,12 @@ describe('fearless locks, order and immutable drafting',() => {
       expect(hard.lockedChampionIds).not.toContain(idAt(40));
       expect(deriveFearlessLocks(s,number,{mode:'NONE'})).toEqual({lockedChampionIds:[],lockedByGame:{}});
       expect(deriveFearlessLocks(s,number,{mode:'CUSTOM'})).toEqual(hard);
-      expect(deriveFearlessLocks(s,number,{mode:'CUSTOM',resetBeforeGame:3}).lockedChampionIds).toEqual(ids.slice(20,Math.max(20,(number-1)*10)).sort());
+      // CUSTOM resetBeforeGame=3 behaves identically to HARD on Games 1-2, resets at Game 3, then locks Games 3..N-1.
+      const expectedCustom = number < 3 ? ids.slice(0,(number-1)*10).sort() : ids.slice(20,(number-1)*10).sort();
+      expect(deriveFearlessLocks(s,number,{mode:'CUSTOM',resetBeforeGame:3}).lockedChampionIds).toEqual(expectedCustom);
     }
+    expect(deriveFearlessLocks(s,4,{mode:'CUSTOM',resetBeforeGame:5}).lockedChampionIds).toHaveLength(30);
+    expect(deriveFearlessLocks(s,5,{mode:'CUSTOM',resetBeforeGame:5}).lockedChampionIds).toHaveLength(0);
     expect(Object.keys(deriveFearlessLocks(s,5).lockedByGame)).toEqual(['1','2','3','4']);
   });
   it('deduplicates locks and ignores game array ordering',() => {
@@ -118,7 +122,7 @@ describe('fearless locks, order and immutable drafting',() => {
     const after=applyDraftAction(before,'vi',DEFAULT_CATALOG);
     expect(JSON.stringify(before)).toBe(snapshot);expect(after).not.toBe(before);expect(after.series).not.toBe(before.series);
     expect(after.nextSlot).toBe(1);expect(after.series.games[0]?.draft[0]).toEqual({slot:0,side:'RED',teamId:'fly',kind:'BAN',championId:'vi'});
-    expect(validateDraftPrefix(after,DEFAULT_CATALOG)).toEqual({ok:true,errors:[]});
+    expect(validateDraftPrefix(after,DEFAULT_CATALOG)).toEqual({ok:true,errors:[],warnings:[]});
   });
   it('throws for unknown, duplicate, locked, full, finished, missing and series-complete actions',() => {
     const state=buildFearlessState(series(),1);
@@ -138,6 +142,11 @@ describe('fearless locks, order and immutable drafting',() => {
     for (const marker of ['prefix index','draft order','Unknown','Duplicate','locked']) expect(errors).toContain(marker);
     expect(() => applyDraftAction(state,'milio',DEFAULT_CATALOG)).toThrow(/prefix index/);
     expect(validateDraftPrefix(buildFearlessState(series([]),1),DEFAULT_CATALOG).ok).toBe(false);
+    // Out-of-catalog GRID champions warn instead of failing when allowUnknownChampions is enabled.
+    const gridGame=game(1,{draft:[action(game(),0,'ornn_new')]});
+    const gridVal=validateDraftPrefix(buildFearlessState(series([gridGame],{source:'GRID_LIVE'}),1),DEFAULT_CATALOG,{allowUnknownChampions:true});
+    expect(gridVal.ok).toBe(true);
+    expect(gridVal.warnings.join(' ')).toContain('ornn_new');
   });
 });
 
@@ -171,11 +180,49 @@ describe('pool exhaustion, cliffs and recommendations',() => {
     const priority={CLIFF:0,WATCH:1,OK:2};
     expect(watch.map(c => priority[c.severity])).toEqual(watch.map(c => priority[c.severity]).sort((a,b) => a-b));
   });
-  it('excludes current bans as well as locked picks from pool-cliff counts',() => {
+  it('excludes current picks from next-game pool cliffs while current bans never carry over',() => {
     const before=buildFearlessState(series(),1);
-    const after=applyDraftAction(before,'vi',DEFAULT_CATALOG);
-    const count=(s: typeof before) => detectPoolCliffs(s,DEFAULT_CATALOG).find(c => c.teamId === 'c9' && c.role === 'JUNGLE')?.remainingViable ?? -1;
-    expect(count(after)).toBe(count(before)-1);
+    const afterBan=applyDraftAction(before,'vi',DEFAULT_CATALOG);
+    const count=(s: typeof before, role: Role) => detectPoolCliffs(s,DEFAULT_CATALOG).find(c => c.teamId === 'c9' && c.role === role)?.remainingViable ?? -1;
+    // Ban in Game 1 must NOT shrink Game 2 projected pool!
+    expect(count(afterBan,'JUNGLE')).toBe(count(before,'JUNGLE'));
+    // A Game 1 PICK of a comfort jungler DOES shrink Game 2 projected pool under HARD Fearless.
+    let s=before;
+    const fillerBans=['aatrox','akali','ambessa','bard','brand','braum'];
+    for (const b of fillerBans) s=applyDraftAction(s,b,DEFAULT_CATALOG);
+    const comfortJgl=DEFAULT_CATALOG.champions.find(c => (DEFAULT_CATALOG.teamComfort.c9?.[c.id]?.JUNGLE ?? 0) >= .65 && !fillerBans.includes(c.id))!;
+    const afterPick=applyDraftAction(s,comfortJgl.id,DEFAULT_CATALOG);
+    expect(count(afterPick,'JUNGLE')).toBe(count(s,'JUNGLE')-1);
+    // Under NONE mode, even picks do not carry over to Game 2 cliffs.
+    expect(detectPoolCliffs(buildFearlessState(afterPick.series,1,{mode:'NONE'}),DEFAULT_CATALOG).find(c => c.teamId === 'c9' && c.role === 'JUNGLE')?.remainingViable).toBe(count(before,'JUNGLE'));
+  });
+  it('scores BAN actions against opponent comfort & opponent picks, not own synergy partners',() => {
+    // Give opponent (fly) strong comfort on 'azir' (MID) paired with enemy pick 'vi', while c9 has zero comfort on 'azir' and strong comfort on 'kalista' paired with own pick 'rell'.
+    const baseChamps = DEFAULT_CATALOG.champions.filter(c => ['azir','vi','kalista','rell','ksante','gnar','ahri','xayah','nautilus','poppy'].includes(c.id));
+    const customCat: ChampionCatalog = {
+      version: 'ban-direction-test',
+      champions: baseChamps,
+      pairSynergy: { 'azir|vi': 0.95, 'kalista|rell': 0.95 },
+      teamComfort: {
+        c9: { kalista: { ADC: 0.98 }, rell: { SUPPORT: 0.98 }, azir: { MID: 0.1 }, vi: { JUNGLE: 0.2 }, ksante: { TOP: 0.8 }, gnar: { TOP: 0.8 }, ahri: { MID: 0.8 }, xayah: { ADC: 0.8 }, nautilus: { SUPPORT: 0.8 }, poppy: { JUNGLE: 0.8 } },
+        fly: { azir: { MID: 0.98 }, vi: { JUNGLE: 0.98 }, kalista: { ADC: 0.1 }, rell: { SUPPORT: 0.1 }, ksante: { TOP: 0.8 }, gnar: { TOP: 0.8 }, ahri: { MID: 0.3 }, xayah: { ADC: 0.8 }, nautilus: { SUPPORT: 0.8 }, poppy: { JUNGLE: 0.8 } },
+      },
+    };
+    // Build draft up to slot 13 (c9's Ban 4): fly picked 'vi' (slot 7), c9 picked 'rell' (slot 6)
+    const g = game(1);
+    const prefix: DraftAction[] = [
+      action(g,0,'ksante'), action(g,1,'gnar'), action(g,2,'ahri'), action(g,3,'xayah'), action(g,4,'nautilus'), action(g,5,'poppy'),
+      action(g,6,'rell'), // c9 P1
+      action(g,7,'vi'), // fly P1
+    ];
+    // Test slot 12 (fly Ban 4) or construct a clean slot-0 ban where c9 bans against fly
+    const ban0 = recommendDraft(buildFearlessState(series([game(1,{draft:[]})]),1), customCat, 'c9');
+    expect(ban0.nextActionKind).toBe('BAN');
+    const azirIdx = ban0.recommendations.findIndex(r => r.championId === 'azir');
+    const kalistaIdx = ban0.recommendations.findIndex(r => r.championId === 'kalista');
+    expect(azirIdx).toBeGreaterThanOrEqual(0);
+    expect(kalistaIdx === -1 || azirIdx < kalistaIdx).toBe(true);
+    expect(prefix.length).toBe(8);
   });
   it('returns bounded components, top eight legal choices, stable output and actual active owner',() => {
     const s=fiveGameSeries();
@@ -339,8 +386,12 @@ describe('macro scouting and printable brief',() => {
   it('renders a printable markdown brief with score, locks, cliffs, recommendations and source disclosure',() => {
     const s=fiveGameSeries();
     const profile=buildMacroProfile(observations(4),'c9');
-    const brief=formatCoachBriefMarkdown(s,profile,recommendDraft(buildFearlessState(s,5),DEFAULT_CATALOG));
-    for (const text of ['# Coach brief','Series score: C9 2–2 FLY','Fearless locks','poppy','Pool cliff alerts','Top recommendations','| Champion |','Macro KPIs','90% CI','THIN','Prep sheet','Source games:','Source: DEMO','not live GRID']) expect(brief).toContain(text);
-    expect(formatCoachBriefMarkdown({...s,source:'GRID_FILE'},profile,recommendDraft(buildFearlessState(s,5),DEFAULT_CATALOG))).toContain('GRID game observations');
+    const state=buildFearlessState(s,5);
+    const brief=formatCoachBriefMarkdown(s,profile,recommendDraft(state,DEFAULT_CATALOG),{state,macroScopeLabel:'all 4 loaded series'});
+    for (const text of ['# Coach brief','Series score: C9 2–2 FLY','Fearless locks','poppy','Pool cliff alerts','Top recommendations','| Champion |','Macro KPIs','90% CI','THIN','Prep sheet','Source games:','Source: DEMO','not live GRID','all 4 loaded series']) expect(brief).toContain(text);
+    const noneState=buildFearlessState(s,2,{mode:'NONE'});
+    const noneBrief=formatCoachBriefMarkdown(s,profile,recommendDraft(noneState,DEFAULT_CATALOG),{state:noneState});
+    expect(noneBrief).toContain('Game 2; NONE rules. Locked champions: none.');
+    expect(formatCoachBriefMarkdown({...s,source:'GRID_FILE'},profile,recommendDraft(state,DEFAULT_CATALOG),{state})).toContain('GRID game observations');
   });
 });

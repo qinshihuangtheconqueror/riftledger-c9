@@ -103,7 +103,18 @@ export const gameSchema = z
     jungleEvents: z.array(jungleEventSchema).max(MAX_JUNGLE_EVENTS_PER_GAME).optional(),
     playerStats: z.array(playerGameStatSchema).max(10).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((game, ctx) => {
+    if (game.blueTeamId === game.redTeamId) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['redTeamId'], message: 'blueTeamId and redTeamId must be distinct' });
+    }
+    if (game.firstPickTeamId !== game.blueTeamId && game.firstPickTeamId !== game.redTeamId) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['firstPickTeamId'], message: 'firstPickTeamId must be blueTeamId or redTeamId' });
+    }
+    if (game.winnerTeamId !== null && game.winnerTeamId !== game.blueTeamId && game.winnerTeamId !== game.redTeamId) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['winnerTeamId'], message: 'winnerTeamId must be blueTeamId, redTeamId, or null' });
+    }
+  });
 
 const rosterPlayerSchema = z.object({ id: idString, name: nameString }).strict();
 
@@ -136,7 +147,25 @@ export const seriesSchema = z
     source: z.enum(['DEMO', 'GRID_LIVE', 'GRID_FILE']),
     fetchedAt: z.string().min(1).max(64),
   })
-  .strict();
+  .strict()
+  .superRefine((series, ctx) => {
+    if (series.teamIds[0] === series.teamIds[1]) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['teamIds'], message: 'Series teamIds must be distinct' });
+    }
+    if (series.teams[0].id !== series.teamIds[0] || series.teams[1].id !== series.teamIds[1]) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['teams'], message: 'teams[i].id must match teamIds[i]' });
+    }
+    const seenGames = new Set<number>();
+    series.games.forEach((g, idx) => {
+      if (seenGames.has(g.number)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['games', idx, 'number'], message: `Duplicate game number ${g.number}` });
+      }
+      seenGames.add(g.number);
+      if (!series.teamIds.includes(g.blueTeamId) || !series.teamIds.includes(g.redTeamId)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['games', idx], message: 'Game blueTeamId/redTeamId must belong to series teamIds' });
+      }
+    });
+  });
 
 export const fearlessRulesetSchema = z
   .object({
@@ -165,6 +194,7 @@ export const macroRequestSchema = z
 export const exportBriefRequestSchema = z
   .object({
     series: seriesSchema,
+    seriesList: z.array(seriesSchema).min(1).max(MAX_SERIES_PER_REQUEST).optional(),
     currentGame: gameNumber,
     ruleset: fearlessRulesetSchema.optional(),
     teamId: idString,
@@ -208,6 +238,7 @@ export type MacroRequest = {
 
 export type ExportBriefRequest = {
   readonly series: Series;
+  readonly seriesList?: readonly Series[];
   readonly currentGame: GameNumber;
   readonly ruleset?: FearlessRuleset;
   readonly teamId: TeamId;

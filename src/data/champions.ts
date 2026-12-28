@@ -90,16 +90,34 @@ const pairSynergy: Readonly<Record<string, number>> = {
   'akali|sejuani':.84,'aatrox|maokai':.8,'alistar|kalista':.9,
 };
 
-// Team comfort is deterministic demo scouting data. Every primary-role pool has
-// at least five >= .65 options; flex comfort is discounted by role viability.
+// Team comfort is deterministic demo scouting data. Each team has a realistic pro comfort
+// pool of 6-7 comfort picks (>= 0.65) per role, while other viable champions sit at 0.44-0.62
+// so Hard Fearless lockouts in Games 3-5 naturally produce authentic pool cliffs.
 const teamComfort: Record<string, Record<string, Partial<Record<Role, number>>>> = {};
-for (const [teamIndex, teamId] of ['c9','fly','tl','g2'].entries()) {
+const byPrimaryRole: Record<Role, ChampionMeta[]> = { TOP: [], JUNGLE: [], MID: [], ADC: [], SUPPORT: [] };
+for (const c of champions) byPrimaryRole[c.primaryRole].push(c);
+
+for (const [teamIndex, teamId] of ['c9', 'fly', 'tl', 'g2'].entries()) {
   const pool: Record<string, Partial<Record<Role, number>>> = {};
-  champions.forEach((champion,index) => {
+  const comfortRank = new Map<string, boolean>();
+  for (const role of ['TOP', 'JUNGLE', 'MID', 'ADC', 'SUPPORT'] as const) {
+    const group = byPrimaryRole[role];
+    const ranked = [...group].sort(
+      (a, b) =>
+        ((champions.indexOf(b) * 13 + teamIndex * 17) % 31) -
+        ((champions.indexOf(a) * 13 + teamIndex * 17) % 31) || a.id.localeCompare(b.id, 'en'),
+    );
+    ranked.forEach((c, pos) => comfortRank.set(`${c.id}:${role}`, pos < 6));
+  }
+  champions.forEach((champion, index) => {
     const comfort: Partial<Record<Role, number>> = {};
-    for (const [role,viability] of Object.entries(champion.roleViability)) {
+    for (const [role, viability] of Object.entries(champion.roleViability)) {
       if (role === 'TOP' || role === 'JUNGLE' || role === 'MID' || role === 'ADC' || role === 'SUPPORT') {
-        comfort[role] = Math.round((.69 + ((index * 7 + teamIndex * 11) % 29) / 100) * viability * 100) / 100;
+        const isCore = comfortRank.get(`${champion.id}:${role}`) === true;
+        const base = isCore
+          ? 0.72 + ((index * 7 + teamIndex * 11) % 24) / 100
+          : 0.45 + ((index * 5 + teamIndex * 13) % 17) / 100;
+        comfort[role] = Math.round(Math.min(1, base * viability) * 100) / 100;
       }
     }
     pool[champion.id] = comfort;

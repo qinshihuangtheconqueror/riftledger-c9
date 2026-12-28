@@ -38,7 +38,7 @@ const err = (r: Reply): ApiErrorEnvelope => r.json as ApiErrorEnvelope;
 
 type FetchCall = { url: string; init: RequestInit | undefined };
 const fetchCalls: FetchCall[] = [];
-type MockMode = 'sample' | 'null-state' | 'http-500' | 'timeout' | 'huge';
+type MockMode = 'sample' | 'null-state' | 'http-500' | 'partial-error' | 'late-key-error' | 'timeout' | 'huge';
 let mockMode: MockMode = 'sample';
 
 const mockFetch: typeof fetch = async (input, init) => {
@@ -50,6 +50,10 @@ const mockFetch: typeof fetch = async (input, init) => {
       return url === GRID_ALLOWLIST.SERIES_STATE ? json({ data: { seriesState: null } }) : json({ data: { series: SAMPLE_GRID_STATE.data.seriesState } });
     case 'http-500':
       return new Response(`upstream exploded for key ${GRID_KEY}`, { status: 500 });
+    case 'partial-error':
+      return json({ data: { seriesState: { id: 'partial-1', games: [{ sequenceNumber: 1, finished: true, draftActions: null, teams: [] }] } }, errors: [{ message: 'draftActions unavailable' }] });
+    case 'late-key-error':
+      return json({ data: null, errors: [{ message: `${'x'.repeat(190)}${GRID_KEY}` }] });
     case 'timeout':
       throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
     case 'huge':
@@ -272,27 +276,41 @@ describe('POST /api/macro', () => {
 });
 
 describe('POST /api/export/brief', () => {
-  it('returns markdown and a safe filename', async () => {
+  it('returns markdown honoring requested game, ruleset, teamId, and optional seriesList', async () => {
     const series = findSeries('demo-c9-tl-bo5');
-    const r = await post(demo.url, '/api/export/brief', { series, currentGame: 5, ruleset: { mode: 'HARD' }, teamId: 'tl' });
+    const r = await post(demo.url, '/api/export/brief', {
+      series,
+      seriesList: demoPayload.seriesList,
+      currentGame: 2,
+      ruleset: { mode: 'NONE' },
+      teamId: 'tl',
+    });
     expect(r.status).toBe(200);
     const env = ok<{ markdown: string; filename: string }>(r);
-    expect(env.data.markdown.length).toBeGreaterThan(50);
-    expect(env.data.filename).toBe('riftledger-brief-demo-c9-tl-bo5-g5.md');
+    expect(env.data.filename).toBe('riftledger-brief-demo-c9-tl-bo5-g2.md');
+    expect(env.data.markdown).toContain('Game 2; NONE rules. Locked champions: none.');
+    expect(env.data.markdown).toContain('all 3 loaded series');
   });
 });
 
 describe('POST /api/import', () => {
-  it('imports the GRID Series State sample as GRID_FILE with champion-name mapping', async () => {
+  it('imports GRID Series State with official draftable field, string sequenceNumbers, explicit best-of-5 format, and kills bound', async () => {
     expect(demoPayload.sampleGridJson).toBe(SAMPLE_GRID_STATE_JSON);
-    const r = await post(demo.url, '/api/import', { filename: 'sample-grid-series-state.json', content: demoPayload.sampleGridJson });
+    // Reverse draftActions order to prove numeric string sequenceNumber sorting works!
+    const reversed = structuredClone(SAMPLE_GRID_STATE) as { data: { seriesState: { games: Array<{ draftActions: unknown[]; teams: Array<{ players: Array<{ kills: number }> }> }> } } };
+    reversed.data.seriesState.games[0]!.draftActions.reverse();
+    reversed.data.seriesState.games[0]!.teams[0]!.players[0]!.kills = 350;
+    const r = await post(demo.url, '/api/import', { filename: 'sample-grid-series-state.json', content: JSON.stringify(reversed) });
     expect(r.status).toBe(200);
     const env = ok<{ series: Series; detectedFormat: string; parsedEvents: number }>(r);
     expect(env.source).toBe('GRID_FILE');
     expect(env.data.series.source).toBe('GRID_FILE');
+    expect(env.data.series.format).toBe('BO5');
     expect(env.data.detectedFormat).toBe('GRID_SERIES_STATE_JSON');
     expect(env.data.parsedEvents).toBeGreaterThan(40);
     expect(env.data.series.games).toHaveLength(2);
+    // Kills capped at 200 so imported series always passes subsequent /api/macro validation!
+    expect(env.data.series.games[0]?.playerStats?.[0]?.kills).toBe(200);
     const ids = env.data.series.games.flatMap((g) => g.draft.map((a) => a.championId));
     for (const id of ['kaisa', 'ksante', 'leesin', 'missfortune', 'xinzhao']) expect(ids).toContain(id);
     const g2 = env.data.series.games[1];
@@ -301,6 +319,9 @@ describe('POST /api/import', () => {
       expect(validateDraftPrefix(buildFearlessState(env.data.series, game.number), DEFAULT_CATALOG).ok).toBe(true);
     }
     expect(env.warnings.some((w) => w.includes('objective totals'))).toBe(true);
+    // Verify imported series passes /api/macro without schema error
+    const macroRes = await post(demo.url, '/api/macro', { seriesList: [env.data.series], teamId: env.data.series.teamIds[0] });
+    expect(macroRes.status).toBe(200);
   });
 
   it('imports the GRID events JSONL sample with timed objectives', async () => {
@@ -391,6 +412,15 @@ describe('POST /api/grid/series', () => {
     const upstream = await post(live.url, '/api/grid/series', { seriesId: 'boom-1' });
     expect(upstream.status).toBe(502);
     expect(err(upstream).code).toBe('GRID_UPSTREAM');
+    mockMode = 'partial-error';
+    const partial = await post(live.url, '/api/grid/series', { seriesId: 'partial-1' });
+    expect(partial.status).toBe(502);
+    expect(err(partial).code).toBe('GRID_UPSTREAM');
+    mockMode = 'late-key-error';
+    const lateKey = await post(live.url, '/api/grid/series', { seriesId: 'late-key-1' });
+    expect(lateKey.status).toBe(502);
+    expect(lateKey.text).not.toContain('test-grid-key');
+    expect(lateKey.text).not.toContain('DO-NOT-LEAK');
     mockMode = 'timeout';
     const timeout = await post(live.url, '/api/grid/series', { seriesId: 'slow-1' });
     expect(timeout.status).toBe(504);
@@ -400,6 +430,20 @@ describe('POST /api/grid/series', () => {
     expect(huge.status).toBe(502);
     expect(err(huge).code).toBe('GRID_TOO_LARGE');
     mockMode = 'sample';
+  });
+
+  it('enforces cross-field series schema checks and 1 MiB body limit on non-import routes', async () => {
+    const s = structuredClone(findSeries('demo-c9-fly-bo5')) as Series & { games: Array<{ firstPickTeamId: string }> };
+    s.games[0]!.firstPickTeamId = 'outsider-team';
+    const badTeam = await post(demo.url, '/api/recommend', { series: s, currentGame: 1 });
+    expect(badTeam.status).toBe(400);
+    expect(err(badTeam).code).toBe('VALIDATION_FAILED');
+    const oversizedStd = await call(demo.url, '/api/grid/series', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ seriesId: 'a'.repeat(1_200_000) }),
+    });
+    expect(oversizedStd.status).toBe(413);
   });
 
   it('rejects invalid series ids before any upstream call', async () => {
