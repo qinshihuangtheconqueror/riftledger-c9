@@ -102,8 +102,8 @@ Rate limits are per IP over a sliding 60-second window: 60 requests for `/api/*`
 
 ## JetBrains workflow
 
-- **Run configurations** (`.run/`): *API Server*, *Web UI (Vite)* and *Typecheck & Tests* appear in the run widget.
-- **HTTP Client:** open `http/riftledger.http`, choose the `local` or `docker` environment, then **Run All**. The requests chain demo data into recommend, macro, brief and import calls, and each one has `client.test` assertions. Put private values in `http/http-client.private.env.json`, which is gitignored.
+- **Run configurations** (`.run/`): *Start War Room (Community)* and *Check & Tests (Community)* work out of the box in **IntelliJ IDEA Community Edition** via the bundled Shell Script runner; *API Server*, *Web UI (Vite)* and *Typecheck & Tests* appear in **WebStorm / IntelliJ IDEA Ultimate**.
+- **HTTP Client:** open `http/riftledger.http`, choose the `local` or `docker` environment, then **Run All** (WebStorm / IntelliJ IDEA Ultimate). The requests chain demo data into recommend, macro, brief and import calls, and each one has `client.test` assertions. Put private values in `http/http-client.private.env.json`, which is gitignored.
 - **Junie:** `.junie/guidelines.md` holds the non-negotiable rules: the frozen domain contract, the Hard Fearless invariants, honest statistics and key hygiene. Junie follows them for every task.
 
 ## Deploy
