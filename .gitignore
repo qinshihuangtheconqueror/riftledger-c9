@@ -10,3 +10,10 @@ coverage/
 .idea/httpRequests/
 http/http-client.private.env.json
 !.idea/runConfigurations/
+stl-hackathon-2026-grid-starter/
+*.zst
+*.jsonl
+*.parquet
+*.sqlite
+*.duckdb
+.stl-cache/

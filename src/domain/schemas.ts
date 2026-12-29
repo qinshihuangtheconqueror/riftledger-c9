@@ -211,6 +211,16 @@ export const importRequestSchema = z
 
 export const GRID_SERIES_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
+export const StlLoadRequestSchema = z.object({
+  seriesId: z.string().regex(GRID_SERIES_ID_PATTERN, 'seriesId must match [A-Za-z0-9_-]{1,64}'),
+}).strict();
+
+export const StlListQuerySchema = z.object({
+  team: z.string().max(200).optional(),
+  event: z.string().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+}).strict();
+
 export const gridSeriesRequestSchema = z
   .object({
     seriesId: z.string().regex(GRID_SERIES_ID_PATTERN, 'seriesId must match [A-Za-z0-9_-]{1,64}'),

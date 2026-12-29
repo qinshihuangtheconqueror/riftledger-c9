@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { DEFAULT_CATALOG } from '../src/data/champions.js';
 import { SAMPLE_GRID_EVENTS_JSONL, SAMPLE_GRID_STATE, SAMPLE_GRID_STATE_JSON } from '../src/data/fixtures/demoSeries.js';
 import { DRAFT_SEQUENCE, GRID_ALLOWLIST, ROLES, UPLOAD_LIMITS } from '../src/domain/constants.js';
@@ -73,8 +76,8 @@ beforeAll(async () => {
       consoleLines.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
     });
   }
-  demo = await createServer({ port: 0, host: '127.0.0.1', config: { gridApiKey: null, allowedOrigin: 'https://coach.example', rateLimits: GENEROUS, ...NO_STATIC } });
-  live = await createServer({ port: 0, host: '127.0.0.1', config: { gridApiKey: GRID_KEY, allowedOrigin: null, rateLimits: GENEROUS, ...NO_STATIC }, fetchImpl: mockFetch });
+  demo = await createServer({ port: 0, host: '127.0.0.1', config: { gridApiKey: null, stlDataDir: null, allowedOrigin: 'https://coach.example', rateLimits: GENEROUS, ...NO_STATIC } });
+  live = await createServer({ port: 0, host: '127.0.0.1', config: { gridApiKey: GRID_KEY, stlDataDir: null, allowedOrigin: null, rateLimits: GENEROUS, ...NO_STATIC }, fetchImpl: mockFetch });
   const res = await call(demo.url, '/api/demo');
   demoPayload = ok<DemoPayload>(res).data;
 });
@@ -95,12 +98,12 @@ describe('GET /healthz', () => {
   it('reports demo mode without secrets', async () => {
     const r = await call(demo.url, '/healthz');
     expect(r.status).toBe(200);
-    expect(r.json).toEqual({ ok: true, service: 'riftledger', mode: 'demo', hasGridKey: false });
+    expect(r.json).toEqual({ ok: true, service: 'riftledger', mode: 'demo', hasGridKey: false, hasStlDataDir: false });
   });
 
   it('reports live mode as a boolean only', async () => {
     const r = await call(live.url, '/healthz');
-    expect(r.json).toEqual({ ok: true, service: 'riftledger', mode: 'live', hasGridKey: true });
+    expect(r.json).toEqual({ ok: true, service: 'riftledger', mode: 'live', hasGridKey: true, hasStlDataDir: false });
     expect(r.text).not.toContain(GRID_KEY);
   });
 
@@ -123,6 +126,70 @@ describe('CORS', () => {
     expect(denied.headers.get('access-control-allow-origin')).toBeNull();
     const none = await call(live.url, '/healthz', { headers: { Origin: 'https://coach.example' } });
     expect(none.headers.get('access-control-allow-origin')).toBeNull();
+  });
+});
+
+describe('local starter HTTP API', () => {
+  let root: string;
+  let local: RunningServer;
+  beforeAll(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'riftledger-stl-http-'));
+    await mkdir(path.join(root, 'lol')); await mkdir(path.join(root, 'meta'));
+    await writeFile(path.join(root, 'lol', 'series.csv'), 'series_id,event,stage,scheduled_start,teams,file\n001,Test Cup,Final,2026-01-01,Cloud9 vs Opponent,ignored.zst\n');
+    await writeFile(path.join(root, 'meta', 'games.csv'), 'title,series_id,game_id,game_number,patch,started_at,finished,winner_team_id,team1_id,team1_name,team1_side,team2_id,team2_name,team2_side,session,session_valid\nlol,001,g1,1,26.1,2026-01-01T00:00:00Z,true,01,01,Cloud9,blue,02,Opponent,red,s1,true\n');
+    await writeFile(path.join(root, 'meta', 'rosters.csv'), 'title,series_id,game_id,team_id,player_id,player_name,character_id,character_name,session\nlol,001,g1,01,007,Player,266,Aatrox,s1\n');
+    local = await createServer({ port: 0, host: '127.0.0.1', config: { gridApiKey: null, stlDataDir: root, rateLimits: GENEROUS, ...NO_STATIC } });
+  });
+  afterAll(async () => { await local.close(); await rm(root, { recursive: true, force: true }); });
+
+  it('reports the configured boolean without leaking the directory', async () => {
+    const r = await call(local.url, '/healthz');
+    expect(r.json).toMatchObject({ hasStlDataDir: true });
+    expect(r.text).not.toContain(root);
+    expect(JSON.stringify(local.config)).not.toContain(root);
+  });
+  it('returns 503 envelopes when unset, for both endpoints', async () => {
+    for (const r of [await call(demo.url, '/api/stl/series'), await post(demo.url, '/api/stl/load', { seriesId: '001' })]) {
+      expect(r.status).toBe(503); expect(err(r).code).toBe('STL_DATA_NOT_CONFIGURED');
+      expect(err(r).requestId).toMatch(/^[0-9a-f-]{36}$/);
+    }
+  });
+  it('returns 503 for a missing directory without leaking the path', async () => {
+    const missing = await createServer({ port: 0, host: '127.0.0.1', config: { stlDataDir: path.join(root, 'missing'), ...NO_STATIC } });
+    try {
+      const list = await call(missing.url, '/api/stl/series');
+      const load = await post(missing.url, '/api/stl/load', { seriesId: '001' });
+      expect(list.status).toBe(503); expect(load.status).toBe(503);
+      expect(list.text + load.text).not.toContain(root);
+    } finally { await missing.close(); }
+  });
+  it('lists exact contract fields with GRID_FILE provenance', async () => {
+    const r = await call(local.url, '/api/stl/series?team=CLOUD&event=cup&limit=1');
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ ok: true, source: 'GRID_FILE', data: { items: [{ seriesId: '001', event: 'Test Cup', stage: 'Final', scheduledStart: '2026-01-01', teams: 'Cloud9 vs Opponent', gameCount: 1, validGameCount: 1, hasFeedFile: false }] } });
+    expect(r.text).not.toContain(root);
+  });
+  it('loads a series with an explicit CSV-only warning', async () => {
+    const r = await post(local.url, '/api/stl/load', { seriesId: '001' });
+    expect(r.status).toBe(200);
+    expect(r.json).toMatchObject({ ok: true, source: 'GRID_FILE', data: { series: { source: 'GRID_FILE', teamIds: ['01', '02'] }, usedFeedStream: false, parsedEvents: 0 } });
+    expect(ok<unknown>(r).warnings.join(' ')).toContain('meta/games.csv');
+    expect(r.text).not.toContain(root);
+  });
+  it('returns 404 for an unknown series', async () => {
+    const r = await post(local.url, '/api/stl/load', { seriesId: 'missing' });
+    expect(r.status).toBe(404); expect(err(r).code).toBe('STL_SERIES_NOT_FOUND');
+  });
+  it('rejects traversal, extra body fields and invalid limits with 400', async () => {
+    for (const body of [{ seriesId: '../x' }, { seriesId: '001', path: root }, {}]) {
+      const r = await post(local.url, '/api/stl/load', body);
+      expect(r.status).toBe(400); expect(err(r).code).toBe('VALIDATION_FAILED');
+      expect(r.text).not.toContain(root);
+    }
+    for (const query of ['limit=0', 'limit=201', 'limit=no', 'team[]=x']) {
+      const r = await call(local.url, `/api/stl/series?${query}`);
+      expect(r.status).toBe(400); expect(err(r).code).toBe('VALIDATION_FAILED');
+    }
   });
 });
 

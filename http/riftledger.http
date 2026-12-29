@@ -2,6 +2,8 @@
 # Pick the "local" (pnpm dev:server) or "docker" environment from http-client.env.json.
 # Requests chain through client.global, so run the file top-to-bottom ("Run All").
 # Secrets: none here. GRID_API_KEY lives only in the server's .env / platform secrets.
+# Official STL data (requests 12-14) is read from the server-side STL_DATA_DIR; without it the
+# endpoints fail closed with 503 STL_DATA_NOT_CONFIGURED (never demo substitution).
 
 ### 1. Health (never reveals the key, only a boolean)
 GET {{baseUrl}}/healthz
@@ -14,6 +16,8 @@ Accept: application/json
     client.assert(response.body.service === "riftledger", "service name");
     client.assert(response.body.mode === "demo" || response.body.mode === "live", "mode");
     client.assert(typeof response.body.hasGridKey === "boolean", "hasGridKey is boolean");
+    client.assert(typeof response.body.hasStlDataDir === "boolean", "hasStlDataDir is boolean");
+    client.assert(JSON.stringify(response.body).indexOf("stl-hackathon") === -1, "no local data path exposed");
     client.assert(response.headers.valueOf("X-Content-Type-Options") === "nosniff", "nosniff header");
   });
 %}
@@ -167,7 +171,69 @@ Content-Type: application/json
   });
 %}
 
-### 12. Unknown API route (404 envelope)
+### 12. Official STL series list (200 GRID_FILE with STL_DATA_DIR; 503 fail-closed without)
+GET {{baseUrl}}/api/stl/series?team=Cloud9%20Kia&limit=20
+Accept: application/json
+
+> {%
+  client.test("STL list is labelled or fails closed", function () {
+    if (response.status === 503) {
+      client.assert(response.body.ok === false, "error envelope");
+      client.assert(response.body.code === "STL_DATA_NOT_CONFIGURED", "fail-closed code");
+      client.assert(typeof response.body.requestId === "string", "requestId present");
+    } else {
+      client.assert(response.status === 200, "expected 200 or 503");
+      client.assert(response.body.ok === true, "ok flag");
+      client.assert(response.body.source === "GRID_FILE", "envelope source");
+      client.assert(Array.isArray(response.body.data.items), "items array");
+      client.assert(Array.isArray(response.body.warnings), "warnings array");
+      response.body.data.items.forEach(function (it) {
+        client.assert(typeof it.seriesId === "string", "seriesId is string");
+        client.assert(typeof it.hasFeedFile === "boolean", "hasFeedFile is boolean");
+        client.assert(it.validGameCount <= it.gameCount, "validGameCount <= gameCount");
+      });
+    }
+  });
+  var first = response.status === 200 && response.body.data.items.length > 0 ? response.body.data.items[0].seriesId : "999999999";
+  client.global.set("stlSeriesId", first);
+%}
+
+### 13. Load official STL series (200 GRID_FILE / 404 unknown id / 503 fail-closed)
+POST {{baseUrl}}/api/stl/load
+Content-Type: application/json
+
+{"seriesId": "{{stlSeriesId}}"}
+
+> {%
+  client.test("STL load never substitutes demo data", function () {
+    if (response.status === 503) {
+      client.assert(response.body.code === "STL_DATA_NOT_CONFIGURED", "fail-closed code");
+    } else if (response.status === 404) {
+      client.assert(response.body.code === "STL_SERIES_NOT_FOUND", "not-found code");
+    } else {
+      client.assert(response.status === 200, "expected 200, 404 or 503");
+      client.assert(response.body.source === "GRID_FILE", "envelope source");
+      client.assert(response.body.data.series.source !== "DEMO", "series is not DEMO");
+      client.assert(typeof response.body.data.usedFeedStream === "boolean", "usedFeedStream is boolean");
+      client.assert(typeof response.body.data.parsedEvents === "number", "parsedEvents is number");
+    }
+  });
+%}
+
+### 14. STL load rejects path-traversal seriesId (400)
+POST {{baseUrl}}/api/stl/load
+Content-Type: application/json
+
+{"seriesId": "../etc"}
+
+> {%
+  client.test("400 VALIDATION_FAILED on traversal", function () {
+    client.assert(response.status === 400, "expected 400");
+    client.assert(response.body.ok === false && response.body.code === "VALIDATION_FAILED", "error envelope");
+  });
+%}
+
+### 15. Unknown API route (404 envelope)
 GET {{baseUrl}}/api/does-not-exist
 Accept: application/json
 

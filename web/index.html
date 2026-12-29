@@ -322,6 +322,42 @@
             <div class="status-log" id="live-grid-status" aria-live="polite"></div>
           </article>
 
+          <article class="card stl-card">
+            <div class="card-head">
+              <h2>Official Cloud9 STL Data (Local)</h2>
+              <span class="pill" id="stl-dir-pill" data-state="unknown">CHECKING…</span>
+            </div>
+            <p class="data-copy">
+              Reads Cloud9's official 2025–2026 GRID Data Starter from the server-side <code>STL_DATA_DIR</code> directory (745 LoL series / 1,741 games). Raw files never leave the server and are never committed (LICENSE.md: no redistribution).
+            </p>
+            <div class="stl-setup" id="stl-setup" hidden>
+              <strong>Setup required (fail-closed, no demo substitution)</strong>
+              <ol>
+                <li>Clone <code>cloud9esports/stl-hackathon-2026-grid-starter</code> outside this repo (or into the gitignored <code>stl-hackathon-2026-grid-starter/</code> folder).</li>
+                <li>Set <code>STL_DATA_DIR=/absolute/path/to/stl-hackathon-2026-grid-starter</code> in <code>.env</code>.</li>
+                <li>Restart the server, then press Search again.</li>
+              </ol>
+            </div>
+            <form class="live-form" id="stl-search-form">
+              <div class="field-inline">
+                <label for="stl-team-filter">Team filter</label>
+                <input id="stl-team-filter" type="text" value="Cloud9 Kia" placeholder="e.g. Cloud9 Kia" maxlength="80" autocomplete="off" />
+              </div>
+              <button class="btn btn-ghost" id="btn-stl-search" type="submit">Search Series</button>
+            </form>
+            <div class="field-inline stl-select-wrap">
+              <label for="stl-series-select">Official series</label>
+              <select id="stl-series-select" aria-label="Select official STL series" disabled>
+                <option value="">Search to list series…</option>
+              </select>
+            </div>
+            <div class="sample-btns">
+              <button class="btn btn-primary" id="btn-stl-load" type="button" disabled>Load Official STL Series</button>
+            </div>
+            <div class="status-log" id="stl-status" aria-live="polite"></div>
+            <ul class="stl-warnings" id="stl-warnings" hidden></ul>
+          </article>
+
           <article class="card health-card">
             <div class="card-head">
               <h2>Data Provenance &amp; JetBrains Dev Loop</h2>

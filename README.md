@@ -4,7 +4,7 @@ RiftLedger is a coach-side war room for League of Legends best-of series played 
 
 Built for the Cloud9 x JetBrains hackathon (Category 2) on GRID Esports data schemas. It is an independent hackathon project and is not endorsed by Cloud9, GRID or Riot Games.
 
-It runs with **zero keys** on synthetic demo data. If you set a GRID API key, it can also pull live GRID Series State data through an allowlisted server-side proxy.
+It runs with **zero keys** on synthetic demo data. If you set a GRID API key, it can also pull live GRID Series State data through an allowlisted server-side proxy. If you point `STL_DATA_DIR` at a local clone of Cloud9's official **2025–2026 GRID Data Starter** (745 LoL series / 1,741 games, including Cloud9 Kia), it can load real official series straight from disk — see [Official Cloud9 STL data](#official-cloud9-stl-data-optional-local).
 
 ## Architecture
 
@@ -19,6 +19,7 @@ flowchart LR
     UP["uploads/parse.ts<br/>size · lines · depth limits"]
     AD["grid/adapters.ts<br/>GRID JSON/JSONL → Series"]
     GC["grid/client.ts<br/>allowlist · 8s timeout · 2 MiB cap · 15s LRU"]
+    STL["stl/loader.ts<br/>seriesId pattern · path containment · zstd"]
   end
   subgraph Core["Pure TypeScript core (src/)"]
     D["domain/types.ts + constants.ts (frozen)"]
@@ -27,11 +28,14 @@ flowchart LR
     FX["data/fixtures/demoSeries.ts (DEMO)"]
   end
   GRID[("GRID Open Access<br/>Series State / Central Data")]
+  DISK[("STL_DATA_DIR (local, never committed)<br/>Cloud9 GRID Data Starter")]
   UI -- "/api/* JSON" --> MW --> R
   R --> FE & MS & FX
   R --> UP --> AD
   R --> GC -- "x-api-key (server only)" --> GRID
   GC --> AD
+  R --> STL -- "read-only fs" --> DISK
+  STL --> AD
 ```
 
 ## Fearless rules modelled
@@ -84,26 +88,65 @@ How the proxy works:
 - If no key is set, it returns **503 `GRID_NOT_CONFIGURED`**. It never substitutes demo data.
 - File imports (`POST /api/import`) accept GRID Series State JSON and series-events JSONL. Imports are capped at 10 MiB, 50k lines, 256 KiB per line and a JSON depth of 32.
 
+### Official Cloud9 STL data (optional, local)
+
+RiftLedger can read Cloud9's official **2025–2026 GRID Data Starter** ([`cloud9esports/stl-hackathon-2026-grid-starter`](https://github.com/cloud9esports/stl-hackathon-2026-grid-starter): 745 LoL series / 1,741 games, including Cloud9 Kia) from a local directory. The data never passes through git and never reaches the browser as raw files.
+
+1. Clone the starter **outside this repository** (recommended), or into `stl-hackathon-2026-grid-starter/` at the repo root, which is gitignored:
+   ```bash
+   git clone https://github.com/cloud9esports/stl-hackathon-2026-grid-starter.git ../stl-hackathon-2026-grid-starter
+   ```
+2. In `.env`, set the absolute path: `STL_DATA_DIR=/absolute/path/to/stl-hackathon-2026-grid-starter`.
+3. Restart the server. `/healthz` now reports `"hasStlDataDir": true` (a boolean only; the path is never exposed).
+4. In the UI, open **04 GRID Sync & Data Health → Official Cloud9 STL Data (Local)**, filter by team (default `Cloud9 Kia`), pick a series, and press **Load Official STL Series**. The series replaces the active board exactly like an upload, labelled `GRID_FILE`.
+
+Files read from `STL_DATA_DIR`: `lol/series.csv`, `meta/games.csv`, `meta/rosters.csv` and, when present, `lol/events_{seriesId}_grid.jsonl.zst`.
+
+How the loader stays safe and honest:
+
+- **Fail-closed:** if `STL_DATA_DIR` is unset or missing, both STL endpoints return **503 `STL_DATA_NOT_CONFIGURED`**. They never substitute demo data.
+- **seriesId validation and path containment:** `seriesId` must match the same `^[A-Za-z0-9_-]{1,64}$` pattern as the live proxy (so `../etc` is a 400 `VALIDATION_FAILED`), and every resolved path is checked to stay inside the real path of `STL_DATA_DIR`. Unknown ids return **404 `STL_SERIES_NOT_FOUND`**.
+- **zstd handling, in order:** Node's built-in zstd decompressor (when the runtime has `zlib.createZstdDecompress`) → the `zstd` CLI (`zstd -dc`, with a timeout and output cap) → a **`meta/*.csv`-only fallback**. The fallback rebuilds the series from `meta/games.csv` and `meta/rosters.csv`, sets `usedFeedStream: false`, and adds a provenance warning so nobody mistakes it for full feed data.
+- Invalid sessions in `meta/games.csv` are excluded from finished-game counts, and the UI shows `validGameCount/gameCount` for every series.
+
+#### LICENSE.md compliance: the data is never committed
+
+The starter's `LICENSE.md` forbids redistributing its data, so **zero `.zst`, `.jsonl` or `meta/*.csv` files from it may ever be committed** to this repo. `.gitignore` enforces this with:
+
+```gitignore
+stl-hackathon-2026-grid-starter/
+*.zst
+*.jsonl
+*.parquet
+*.sqlite
+*.duckdb
+.stl-cache/
+```
+
+The automated tests never touch the real starter: they build small **synthetic fixtures in a temporary directory** (`os.tmpdir()`) that only mimic the file layout. Before pushing, `git status --ignored` and `git ls-files | grep -E '\.(zst|jsonl)$'` should show no starter data tracked.
+
 ### API
 
 All success responses use `{ ok: true, data, source, warnings, fetchedAt }`. Errors use `{ ok: false, code, message, requestId }`.
 
 | Method & path | Body | Returns |
 |---|---|---|
-| `GET /healthz` | — | `{ ok, service, mode, hasGridKey }` |
+| `GET /healthz` | — | `{ ok, service, mode, hasGridKey, hasStlDataDir }` (booleans only, no paths) |
 | `GET /api/demo` | — | demo series, catalog, GRID samples (`DEMO`) |
 | `POST /api/recommend` | `{ series, currentGame, ruleset?, teamId? }` | `RecommendResponse` |
 | `POST /api/macro` | `{ seriesList, teamId, patchFilter? }` | `MacroProfile` |
 | `POST /api/export/brief` | `{ series, currentGame, ruleset?, teamId }` | `{ markdown, filename }` |
 | `POST /api/import` | `{ filename, content }` | `{ series, detectedFormat, parsedEvents }` (`GRID_FILE`) |
 | `POST /api/grid/series` | `{ seriesId }` | `Series` (`GRID_LIVE`) or 503 |
+| `GET /api/stl/series?team=&event=&limit=` | — | `{ items: [{ seriesId, event, stage, scheduledStart, teams, gameCount, validGameCount, hasFeedFile }] }` (`GRID_FILE`) or 503 `STL_DATA_NOT_CONFIGURED` |
+| `POST /api/stl/load` | `{ seriesId }` | `{ series, usedFeedStream, parsedEvents }` (`GRID_FILE`); 400 `VALIDATION_FAILED`, 404 `STL_SERIES_NOT_FOUND`, 503 `STL_DATA_NOT_CONFIGURED` |
 
 Rate limits are per IP over a sliding 60-second window: 60 requests for `/api/*`, 10 for `/api/import` and 20 for `/api/grid/*`.
 
 ## JetBrains workflow
 
 - **Run configurations** (`.run/`): *Start War Room (Community)* and *Check & Tests (Community)* work out of the box in **IntelliJ IDEA Community Edition** via the bundled Shell Script runner; *API Server*, *Web UI (Vite)* and *Typecheck & Tests* appear in **WebStorm / IntelliJ IDEA Ultimate**.
-- **HTTP Client:** open `http/riftledger.http`, choose the `local` or `docker` environment, then **Run All** (WebStorm / IntelliJ IDEA Ultimate). The requests chain demo data into recommend, macro, brief and import calls, and each one has `client.test` assertions. Put private values in `http/http-client.private.env.json`, which is gitignored.
+- **HTTP Client:** open `http/riftledger.http`, choose the `local` or `docker` environment, then **Run All** (WebStorm / IntelliJ IDEA Ultimate). The requests chain demo data into recommend, macro, brief and import calls, then exercise the official STL endpoints (accepting 200 or the fail-closed 503 when `STL_DATA_DIR` is unset, and a 400 for a `../etc` traversal id). Each request has `client.test` assertions. Put private values in `http/http-client.private.env.json`, which is gitignored.
 - **Junie:** `.junie/guidelines.md` holds the non-negotiable rules: the frozen domain contract, the Hard Fearless invariants, honest statistics and key hygiene. Junie follows them for every task.
 
 ## Deploy
@@ -120,7 +163,10 @@ Rate limits are per IP over a sliding 60-second window: 60 requests for `/api/*`
 - **GRID Series State exposes objective totals but not timestamps**, so live imports have no positional objective events. The adapter reports this in `warnings` instead of inventing timings. Player roles are inferred from roster order, and best-of format and patch are inferred too. Every inference is flagged.
 - **The JSONL adapter supports only a documented subset of GRID event types.** Other types are counted and reported, not silently dropped.
 - **The champion pool is a 60-champion competitive subset.** Unknown champion names from GRID are kept and flagged.
+- **Official STL data is only as complete as the local files.** Series loaded without a decodable feed stream come from `meta/*.csv` only and say so in `warnings`; player roles are inferred from roster order and flagged.
 
 ## License
 
 MIT. Champions appear only as 3-character text tokens, and the map is drawn with neutral geometric shapes. No Riot artwork is included.
+
+The MIT license covers this repository's code only. Cloud9's GRID Data Starter is governed by its own `LICENSE.md`, is not redistributed here, and must be obtained from its official repository.

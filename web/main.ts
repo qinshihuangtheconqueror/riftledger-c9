@@ -6,6 +6,7 @@
 import { DRAFT_SEQUENCE } from '../src/domain/constants.js';
 import type {
   ApiEnvelope,
+  ApiErrorEnvelope,
   ChampionCatalog,
   ChampionId,
   ChampionMeta,
@@ -31,7 +32,34 @@ interface HealthPayload {
   service: string;
   mode: 'live' | 'demo';
   hasGridKey: boolean;
+  /** Optional so an older backend without STL support still renders as "unknown". */
+  hasStlDataDir?: boolean;
 }
+
+/** Row shape of GET /api/stl/series (official Cloud9 STL GRID Data Starter, read server-side). */
+interface StlSeriesItem {
+  seriesId: string;
+  event: string;
+  stage: string;
+  scheduledStart: string;
+  teams: string;
+  gameCount: number;
+  validGameCount: number;
+  hasFeedFile: boolean;
+}
+
+interface StlSeriesListPayload {
+  items: StlSeriesItem[];
+}
+
+interface StlLoadPayload {
+  series: Series;
+  usedFeedStream: boolean;
+  parsedEvents: number;
+}
+
+const STL_NOT_CONFIGURED_CODE = 'STL_DATA_NOT_CONFIGURED';
+const STL_LIST_LIMIT = 200;
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 
@@ -56,6 +84,10 @@ let recommendSeq = 0;
 let macroSeq = 0;
 let recLoading = false;
 let uiErrorBanner = '';
+/** null = unknown (healthz unreachable or backend predates STL support). */
+let stlConfigured: boolean | null = null;
+let stlItems: StlSeriesItem[] = [];
+let stlBusy = false;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -131,8 +163,10 @@ async function loadHealth(): Promise<void> {
     $('grid-key-state').textContent = data.hasGridKey
       ? 'Server GRID_API_KEY configured'
       : 'No GRID_API_KEY set (fail-closed 503 on live proxy)';
+    setStlConfigured(typeof data.hasStlDataDir === 'boolean' ? data.hasStlDataDir : null);
   } catch {
     $('health-pill').textContent = 'API OFFLINE';
+    setStlConfigured(null);
   }
 }
 
@@ -341,7 +375,10 @@ function renderSelectors(): void {
   for (const s of seriesList) {
     const opt = document.createElement('option');
     opt.value = s.id;
-    opt.textContent = `[${s.source}] ${s.title} (${s.patch})`;
+    // Demo fixture titles already carry a "[DEMO]" tag; only prefix the source when it is not already there.
+    const sourceTag = `[${s.source}]`;
+    const label = s.title.startsWith(sourceTag) ? s.title : `${sourceTag} ${s.title}`;
+    opt.textContent = `${label} (${s.patch})`;
     if (s.id === activeSeriesId) opt.selected = true;
     sel.append(opt);
   }
@@ -828,6 +865,7 @@ function renderDataHealth(): void {
     ['Active Series Source', s?.source ?? 'NONE'],
     ['Loaded Series Count', String(seriesList.length)],
     ['Server GRID Mode', serverMode.toUpperCase()],
+    ['Official STL Data Dir', stlConfigured === null ? 'UNKNOWN' : stlConfigured ? 'CONFIGURED' : 'NOT SET'],
     ['Champion Catalog Version', catalog?.version ?? '—'],
     ['Champions Indexed', String(catalog?.champions.length ?? 0)],
     ['Client GRID Key Exposure', '0 bytes (strictly server-side)'],
@@ -910,6 +948,161 @@ async function fetchLiveGridSeries(ev: Event): Promise<void> {
   } catch (err) {
     log.dataset.kind = 'err';
     log.textContent = `Network error: ${(err as Error).message}`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Official Cloud9 STL data (server-side STL_DATA_DIR, fail-closed 503 when unset)
+// ---------------------------------------------------------------------------
+
+function setStlConfigured(value: boolean | null): void {
+  stlConfigured = value;
+  const pill = $('stl-dir-pill');
+  pill.dataset.state = value === null ? 'unknown' : value ? 'ok' : 'missing';
+  pill.textContent = value === null ? 'STL DIR UNKNOWN' : value ? 'STL_DATA_DIR SET' : 'STL_DATA_DIR NOT SET';
+  $('stl-setup').hidden = value !== false;
+  renderDataHealth();
+}
+
+function setStlBusy(busy: boolean): void {
+  stlBusy = busy;
+  $<HTMLButtonElement>('btn-stl-search').disabled = busy;
+  $<HTMLInputElement>('stl-team-filter').disabled = busy;
+  const sel = $<HTMLSelectElement>('stl-series-select');
+  sel.disabled = busy || stlItems.length === 0;
+  $<HTMLButtonElement>('btn-stl-load').disabled = busy || stlItems.length === 0 || !sel.value;
+}
+
+function setStlStatus(kind: '' | 'ok' | 'err', text: string): void {
+  const log = $('stl-status');
+  log.dataset.kind = kind;
+  log.textContent = text;
+}
+
+function renderStlWarnings(warnings: readonly string[]): void {
+  const ul = $('stl-warnings');
+  ul.textContent = '';
+  for (const w of warnings) {
+    const li = document.createElement('li');
+    li.textContent = w;
+    ul.append(li);
+  }
+  ul.hidden = warnings.length === 0;
+}
+
+function stlOptionLabel(item: StlSeriesItem): string {
+  const feed = item.hasFeedFile ? 'feed' : 'no-feed';
+  return `${item.teams} · ${item.event} · ${item.stage} · ${item.validGameCount}/${item.gameCount} games · ${feed}`;
+}
+
+function renderStlSeriesOptions(emptyText: string): void {
+  const sel = $<HTMLSelectElement>('stl-series-select');
+  sel.textContent = '';
+  if (stlItems.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = emptyText;
+    sel.append(opt);
+    return;
+  }
+  for (const item of stlItems) {
+    const opt = document.createElement('option');
+    opt.value = item.seriesId;
+    opt.textContent = stlOptionLabel(item);
+    opt.title = `${item.seriesId} · scheduled ${item.scheduledStart}`;
+    sel.append(opt);
+  }
+}
+
+/** Parses a JSON body without throwing; non-JSON (e.g. proxy HTML error page) yields null. */
+async function readJsonBody<T>(res: Response): Promise<T | null> {
+  return (await res.json().catch(() => null)) as T | null;
+}
+
+function describeStlError(status: number, body: ApiErrorEnvelope | null): string {
+  if (body?.code === STL_NOT_CONFIGURED_CODE) {
+    return 'Official STL data is not configured on the server. Set STL_DATA_DIR in .env and restart the server.';
+  }
+  const ref = body?.requestId ? ` [requestId ${body.requestId}]` : '';
+  return `${body?.message ?? `HTTP ${status}`}${body?.code ? ` (${body.code})` : ''}${ref}`;
+}
+
+async function searchStlSeries(ev: Event): Promise<void> {
+  ev.preventDefault();
+  if (stlBusy) return;
+  const team = $<HTMLInputElement>('stl-team-filter').value.trim();
+  const params = new URLSearchParams({ limit: String(STL_LIST_LIMIT) });
+  if (team) params.set('team', team);
+  stlItems = [];
+  renderStlSeriesOptions('Searching…');
+  renderStlWarnings([]);
+  setStlStatus('', `Listing official STL series${team ? ` for "${team}"` : ''}…`);
+  setStlBusy(true);
+  try {
+    const res = await fetch(`/api/stl/series?${params.toString()}`, { headers: { Accept: 'application/json' } });
+    const body = await readJsonBody<ApiEnvelope<StlSeriesListPayload> | ApiErrorEnvelope>(res);
+    if (!res.ok || !body || !body.ok) {
+      const errBody = body && !body.ok ? body : null;
+      if (errBody?.code === STL_NOT_CONFIGURED_CODE) setStlConfigured(false);
+      renderStlSeriesOptions('No series (see status below)');
+      setStlStatus('err', `Series list unavailable: ${describeStlError(res.status, errBody)}`);
+      return;
+    }
+    setStlConfigured(true);
+    stlItems = [...body.data.items];
+    renderStlSeriesOptions(team ? `No series match "${team}"` : 'No series found in STL_DATA_DIR');
+    renderStlWarnings(body.warnings);
+    setStlStatus(
+      stlItems.length > 0 ? 'ok' : '',
+      stlItems.length > 0
+        ? `${stlItems.length} series listed${stlItems.length >= STL_LIST_LIMIT ? ` (capped at ${STL_LIST_LIMIT}; narrow the team filter)` : ''}.`
+        : `No official series match${team ? ` "${team}"` : ''}. Try a different team name.`,
+    );
+  } catch (err) {
+    renderStlSeriesOptions('No series (network error)');
+    setStlStatus('err', `Network error: ${(err as Error).message}`);
+  } finally {
+    setStlBusy(false);
+  }
+}
+
+async function loadStlSeries(): Promise<void> {
+  if (stlBusy) return;
+  const seriesId = $<HTMLSelectElement>('stl-series-select').value;
+  if (!seriesId) {
+    setStlStatus('err', 'Pick an official series first.');
+    return;
+  }
+  renderStlWarnings([]);
+  setStlStatus('', `Loading official STL series ${seriesId} (decompressing feed server-side if available)…`);
+  setStlBusy(true);
+  try {
+    const res = await fetch('/api/stl/load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ seriesId }),
+    });
+    const body = await readJsonBody<ApiEnvelope<StlLoadPayload> | ApiErrorEnvelope>(res);
+    if (!res.ok || !body || !body.ok) {
+      const errBody = body && !body.ok ? body : null;
+      if (errBody?.code === STL_NOT_CONFIGURED_CODE) setStlConfigured(false);
+      setStlStatus('err', `Load rejected: ${describeStlError(res.status, errBody)}`);
+      return;
+    }
+    const loaded = body.data.series;
+    seriesList = [loaded, ...seriesList.filter((item) => item.id !== loaded.id)];
+    lastWarnings = body.warnings;
+    lastFetchedAt = body.fetchedAt;
+    renderStlWarnings(body.warnings);
+    const feedText = body.data.usedFeedStream
+      ? `feed stream used, ${body.data.parsedEvents} events parsed`
+      : `meta CSV only (no feed stream), ${body.data.parsedEvents} events parsed`;
+    setStlStatus('ok', `Loaded ${loaded.title} (${loaded.games.length} games · ${feedText}). Switched active series!`);
+    selectSeries(loaded.id);
+  } catch (err) {
+    setStlStatus('err', `Network error: ${(err as Error).message}`);
+  } finally {
+    setStlBusy(false);
   }
 }
 
@@ -1033,6 +1226,10 @@ function wireEvents(): void {
   });
 
   $('live-grid-form').addEventListener('submit', (e) => void fetchLiveGridSeries(e));
+
+  $('stl-search-form').addEventListener('submit', (e) => void searchStlSeries(e));
+  $('stl-series-select').addEventListener('change', () => setStlBusy(stlBusy));
+  $('btn-stl-load').addEventListener('click', () => void loadStlSeries());
 }
 
 wireEvents();

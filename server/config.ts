@@ -20,6 +20,7 @@ export type AppConfig = {
   readonly port: number;
   readonly host: string;
   readonly gridApiKey: string | null;
+  readonly stlDataDir: string | null;
   readonly allowedOrigin: string | null;
   readonly nodeEnv: NodeEnv;
   readonly publicDir: string;
@@ -63,10 +64,12 @@ function defaultPublicDir(): string {
 /** Build a config from an environment map (no file IO besides locating the static dir). */
 export function configFromEnv(env: Env): AppConfig {
   const nodeEnv = readNodeEnv(env);
+  const stlDataDir = readString(env, 'STL_DATA_DIR');
   return {
     port: readInt(env, 'PORT', DEFAULT_PORT, 0, 65_535),
     host: readString(env, 'HOST') ?? (nodeEnv === 'production' ? '0.0.0.0' : '127.0.0.1'),
     gridApiKey: readString(env, 'GRID_API_KEY'),
+    stlDataDir: stlDataDir === null ? null : path.resolve(stlDataDir),
     allowedOrigin: readString(env, 'ALLOWED_ORIGIN'),
     nodeEnv,
     publicDir: readString(env, 'PUBLIC_DIR') ?? defaultPublicDir(),
@@ -89,7 +92,7 @@ export function resolveConfig(base: AppConfig, overrides: Partial<AppConfig> = {
   return Object.freeze(merged);
 }
 
-export type ConfigDescription = Omit<AppConfig, 'gridApiKey'> & { readonly hasGridKey: boolean };
+export type ConfigDescription = Omit<AppConfig, 'gridApiKey' | 'stlDataDir'> & { readonly hasGridKey: boolean; readonly hasStlDataDir: boolean };
 
 /** Safe-to-log view of the config: the GRID key is reduced to a boolean. */
 export function describeConfig(config: AppConfig): ConfigDescription {
@@ -97,6 +100,7 @@ export function describeConfig(config: AppConfig): ConfigDescription {
     port: config.port,
     host: config.host,
     hasGridKey: config.gridApiKey !== null,
+    hasStlDataDir: config.stlDataDir !== null,
     allowedOrigin: config.allowedOrigin,
     nodeEnv: config.nodeEnv,
     publicDir: config.publicDir,

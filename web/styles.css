@@ -1133,6 +1133,71 @@ textarea:focus {
   font-size: 11.5px;
 }
 
+/* ---------------------------------------------------------------- Official STL (local) */
+#stl-dir-pill[data-state='ok'] {
+  color: var(--green);
+  border-color: rgba(52, 211, 153, 0.5);
+  background: var(--green-soft);
+}
+
+#stl-dir-pill[data-state='missing'] {
+  color: var(--amber);
+  border-color: rgba(245, 158, 11, 0.5);
+  background: var(--amber-soft);
+}
+
+.stl-setup {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: var(--amber-soft);
+  font-size: 12px;
+  color: var(--text);
+}
+
+.stl-setup strong {
+  display: block;
+  margin-bottom: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--amber);
+}
+
+.stl-setup ol {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.stl-setup code,
+.stl-warnings li {
+  overflow-wrap: anywhere;
+}
+
+.stl-select-wrap {
+  margin-bottom: 10px;
+}
+
+.stl-select-wrap select {
+  width: 100%;
+  min-width: 0;
+}
+
+.stl-card .sample-btns {
+  margin-bottom: 8px;
+}
+
+.stl-warnings {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--amber);
+}
+
 @media (max-width: 1160px) {
   .fearless-grid,
   .macro-grid {

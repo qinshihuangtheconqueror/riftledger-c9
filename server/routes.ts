@@ -16,6 +16,8 @@ import {
   parseImportRequest,
   parseMacroRequest,
   parseRecommendRequest,
+  StlListQuerySchema,
+  StlLoadRequestSchema,
   type SafeParse,
 } from '../src/domain/schemas.js';
 import type { ApiEnvelope, ApiErrorEnvelope, DataSourceKind, FearlessRuleset, Series } from '../src/domain/types.js';
@@ -25,6 +27,7 @@ import { type AppConfig, isAllowedOrigin } from './config.js';
 import { adaptEventsJsonl, adaptSeriesState, isNullSeriesPayload, type AdaptResult } from './grid/adapters.js';
 import { createGridClient, type GridClient } from './grid/client.js';
 import { parseUpload } from './uploads/parse.js';
+import { listSeries, loadSeries } from './stl/loader.js';
 
 export type AppDeps = {
   readonly fetchImpl?: typeof fetch;
@@ -184,9 +187,32 @@ export function createApp(config: AppConfig, deps: AppDeps = {}): express.Expres
   app.use('/api', rateLimit(config.rateLimits.api, windowMs, now, 'API'));
   app.use('/api/import', rateLimit(config.rateLimits.import, windowMs, now, 'import'));
   app.use('/api/grid', rateLimit(config.rateLimits.grid, windowMs, now, 'GRID'));
+  app.use('/api/stl', rateLimit(config.rateLimits.import, windowMs, now, 'local GRID'));
 
   app.get('/healthz', (_req, res) => {
-    res.status(200).json({ ok: true, service: 'riftledger', mode: config.gridApiKey !== null ? 'live' : 'demo', hasGridKey: config.gridApiKey !== null });
+    res.status(200).json({ ok: true, service: 'riftledger', mode: config.gridApiKey !== null ? 'live' : 'demo', hasGridKey: config.gridApiKey !== null, hasStlDataDir: config.stlDataDir !== null });
+  });
+
+  app.get('/api/stl/series', async (req, res) => {
+    const query = parseOrReject(res, StlListQuerySchema.safeParse(req.query));
+    if (query === null) return;
+    const result = await listSeries(config.stlDataDir, query);
+    if (!result.ok) {
+      sendError(res, result.code === 'STL_DATA_NOT_CONFIGURED' ? 503 : 400, result.code, result.message);
+      return;
+    }
+    sendOk(res, { items: result.items }, 'GRID_FILE', result.warnings);
+  });
+
+  app.post('/api/stl/load', standardJson, async (req, res) => {
+    const body = parseOrReject(res, StlLoadRequestSchema.safeParse(req.body));
+    if (body === null) return;
+    const result = await loadSeries(config.stlDataDir, body.seriesId);
+    if (!result.ok) {
+      sendError(res, result.code === 'STL_DATA_NOT_CONFIGURED' ? 503 : result.code === 'STL_SERIES_NOT_FOUND' ? 404 : 400, result.code, result.message);
+      return;
+    }
+    sendOk(res, { series: result.series, usedFeedStream: result.usedFeedStream, parsedEvents: result.parsedEvents }, 'GRID_FILE', result.warnings);
   });
 
   app.get('/api/demo', (_req, res) => {
