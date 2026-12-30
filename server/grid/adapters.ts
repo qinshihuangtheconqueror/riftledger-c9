@@ -34,6 +34,8 @@ export type AdaptOptions = {
   readonly catalog?: ChampionCatalog;
   readonly fetchedAt?: string;
   readonly patch?: string;
+  readonly title?: string;
+  readonly characterNames?: ReadonlyMap<string, string>;
 };
 
 export type AdaptErrorCode = 'GRID_SHAPE_UNRECOGNIZED' | 'GRID_SERIES_EMPTY' | 'GRID_TEAMS_UNSUPPORTED' | 'GRID_SERIES_NOT_FOUND';
@@ -86,7 +88,10 @@ const CHAMPION_ALIASES: Readonly<Record<string, ChampionId>> = {
 
 export type ChampionResolution = { readonly championId: ChampionId; readonly known: boolean; readonly label: string };
 
-export function createChampionResolver(catalog: ChampionCatalog): (character: unknown) => ChampionResolution {
+export function createChampionResolver(
+  catalog: ChampionCatalog,
+  characterNames?: ReadonlyMap<string, string> | undefined,
+): (character: unknown) => ChampionResolution {
   const index = new Map<string, ChampionId>();
   for (const champ of catalog.champions) {
     index.set(normalizeChampionName(champ.id), champ.id);
@@ -97,8 +102,11 @@ export function createChampionResolver(catalog: ChampionCatalog): (character: un
   }
   return (character) => {
     const obj = asObj(character);
-    const name = asStr(obj?.name ?? null) ?? asStr(character);
-    const id = asStr(obj?.id ?? null);
+    const stateObj = asObj(obj?.state ?? null);
+    const id = asStr(obj?.id ?? stateObj?.id ?? null);
+    const mappedName =
+      (id !== null ? characterNames?.get(id) ?? characterNames?.get(normalizeChampionName(id)) : undefined) ?? null;
+    const name = asStr(obj?.name ?? stateObj?.name ?? null) ?? mappedName ?? (obj === null ? asStr(character) : null);
     for (const candidate of [name, id]) {
       if (candidate === null) continue;
       const normalized = normalizeChampionName(candidate);
@@ -198,7 +206,7 @@ type AssembleInput = {
 };
 
 function assembleSeries({ seriesId, games, explicitFormat, seriesFinished, options, warnings, parsedEvents }: AssembleInput): AdaptResult {
-  const resolve = createChampionResolver(options.catalog ?? DEFAULT_CATALOG);
+  const resolve = createChampionResolver(options.catalog ?? DEFAULT_CATALOG, options.characterNames);
   const sorted = [...games].sort((a, b) => a.number - b.number);
   const usable = sorted.filter((g) => {
     const ok = Number.isInteger(g.number) && g.number >= 1 && g.number <= 5;
@@ -448,6 +456,17 @@ const EVENT_OBJECTIVE_KIND: Readonly<Record<string, ObjectiveKind>> = {
   'team-destroyed-tower': 'TOWER',
 };
 
+function matchObjectiveKind(eventType: string): ObjectiveKind | undefined {
+  const direct = EVENT_OBJECTIVE_KIND[eventType];
+  if (direct !== undefined) return direct;
+  if (/^team-completed-slay.*(dragon|drake)$/.test(eventType)) return 'DRAGON';
+  if (/^team-completed-slay.*grub/.test(eventType)) return 'VOIDGRUBS';
+  if (/^team-completed-slay.*herald/.test(eventType)) return 'HERALD';
+  if (/^team-completed-slay.*baron/.test(eventType)) return 'BARON';
+  if (/^team-completed-slay.*atakhan/.test(eventType)) return 'ATAKHAN';
+  return undefined;
+}
+
 const LANES: Readonly<Record<string, MapLane>> = { top: 'TOP', mid: 'MID', middle: 'MID', bot: 'BOT', bottom: 'BOT', river: 'RIVER' };
 
 type FlatEvent = { readonly type: string; readonly actor: Obj | null; readonly target: Obj | null; readonly atMs: number | null; readonly raw: Obj };
@@ -514,13 +533,19 @@ export function adaptEventsJsonl(lines: readonly unknown[], options: AdaptOption
         draft.push({ kind: e.type === 'team-banned-character' ? 'BAN' : 'PICK', drafterId: asStr(e.actor?.id ?? null), character: e.target });
         continue;
       }
-      const kind = EVENT_OBJECTIVE_KIND[e.type];
+      const kind = matchObjectiveKind(e.type);
       if (kind !== undefined) {
         if (clockZero === null || e.atMs === null) {
           unknownTypes.set(`${e.type} (no game clock)`, (unknownTypes.get(`${e.type} (no game clock)`) ?? 0) + 1);
           continue;
         }
-        const position = asObj(e.target?.position ?? e.raw.position ?? null);
+        const position = asObj(
+          e.target?.position ??
+            asObj(e.target?.state ?? null)?.position ??
+            asObj(e.actor?.state ?? null)?.position ??
+            e.raw.position ??
+            null,
+        );
         const px = asNum(position?.x);
         const py = asNum(position?.y);
         const lane = LANES[asStr(e.target?.lane ?? null)?.toLowerCase() ?? ''];

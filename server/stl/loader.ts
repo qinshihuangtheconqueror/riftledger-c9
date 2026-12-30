@@ -312,6 +312,18 @@ export async function loadSeries(dir: string | null, seriesId: string): Promise<
     const row = index.find((r) => r.series_id === seriesId);
     if (row === undefined) return failure('STL_SERIES_NOT_FOUND', 'The requested series is not in the local starter index.');
     const [allGames, allRosters] = await Promise.all([readCsv(root, 'meta', 'games.csv'), readCsv(root, 'meta', 'rosters.csv')]);
+    const characterNames = new Map<string, string>();
+    try {
+      const chars = await readCsv(root, 'meta', 'characters.csv');
+      for (const c of chars) {
+        if (c.title === 'lol' && c.character_id && c.name) {
+          characterNames.set(c.character_id, c.name);
+          characterNames.set(c.character_id.toLowerCase().replace(/[^a-z0-9]/g, ''), c.name);
+        }
+      }
+    } catch {
+      // Optional table: synthetic test fixtures without characters.csv continue cleanly.
+    }
     const warnings: string[] = [];
     const matches = allGames.filter((g) => g.title === 'lol' && g.series_id === seriesId);
     const games = matches.filter((g) => truth(g.session_valid));
@@ -341,7 +353,11 @@ export async function loadSeries(dir: string | null, seriesId: string): Promise<
     // CSV session validity is authoritative even if a feed snapshot contains invalid games.
     const stateGames = array(state.games).filter((g) => unique.some((m) => m.game_id === text(obj(g).id) || m.game_number === text(obj(g).sequenceNumber)));
     state = { ...state, games: stateGames };
-    const options = { source: 'GRID_FILE' as const, patch: unique.find((g) => g.patch)?.patch ?? 'unknown' };
+    const options = {
+      source: 'GRID_FILE' as const,
+      patch: unique.find((g) => g.patch)?.patch ?? 'unknown',
+      ...(characterNames.size > 0 ? { characterNames } : {}),
+    };
     const adapted = adaptSeriesState(state, options);
     if (!adapted.ok) return failure('STL_DATA_INVALID', 'Local metadata and feed do not contain a usable League of Legends series.');
     warnings.push(...adapted.warnings);

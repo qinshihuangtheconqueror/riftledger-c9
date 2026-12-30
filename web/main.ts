@@ -106,6 +106,12 @@ function championMeta(id: ChampionId): ChampionMeta | undefined {
   return catalog?.champions.find((c) => c.id === id);
 }
 
+function formatChampionLabel(id: ChampionId): string {
+  const meta = championMeta(id);
+  if (meta) return meta.name;
+  return id.length > 0 ? id.charAt(0).toUpperCase() + id.slice(1) : id;
+}
+
 function deriveLocalLocks(series: Series, gameNum: number, ruleset: FearlessRuleset): {
   lockedSet: Set<ChampionId>;
   byGame: Map<number, ChampionId[]>;
@@ -478,7 +484,7 @@ function renderFearlessBoard(): void {
     pill.className = `ban-pill${act ? ' filled' : ''}${spec.slot === nextSlot ? ' active-slot' : ''}`;
     const meta = act ? championMeta(act.championId) : undefined;
     pill.textContent = act ? (meta?.shortCode ?? act.championId.slice(0, 3).toUpperCase()) : spec.label;
-    pill.title = act ? `${meta?.name ?? act.championId} (${spec.label})` : `Empty ${side} ${spec.label}`;
+    pill.title = act ? `${formatChampionLabel(act.championId)} (${spec.label})` : `Empty ${side} ${spec.label}`;
     (side === 'BLUE' ? blueBans : redBans).append(pill);
   }
 
@@ -496,15 +502,17 @@ function renderFearlessBoard(): void {
     row.className = `pick-slot${act ? ' filled' : ''}${spec.slot === nextSlot ? ' active-slot' : ''}`;
     const chip = document.createElement('span');
     chip.className = 'token-chip';
-    chip.textContent = meta ? meta.shortCode : spec.label;
+    chip.textContent = act ? (meta?.shortCode ?? act.championId.slice(0, 3).toUpperCase()) : spec.label;
     const info = document.createElement('div');
     info.className = 'pick-info';
     const b = document.createElement('b');
-    b.textContent = meta ? meta.name : `Open ${side} ${spec.label}`;
+    b.textContent = act ? formatChampionLabel(act.championId) : `Open ${side} ${spec.label}`;
     const sm = document.createElement('small');
     sm.textContent = meta
       ? `${meta.primaryRole} · AP ${Math.round(meta.apRatio * 100)}/AD ${Math.round(meta.adRatio * 100)}`
-      : `${spec.phase.replace('_', ' ')} · Slot #${spec.slot + 1}`;
+      : act
+        ? `GRID Pick · Slot #${spec.slot + 1}`
+        : `${spec.phase.replace('_', ' ')} · Slot #${spec.slot + 1}`;
     info.append(b, sm);
     row.append(chip, info);
     (side === 'BLUE' ? bluePicks : redPicks).append(row);
@@ -532,7 +540,7 @@ function renderFearlessBoard(): void {
       for (const cid of champs) {
         const chip = document.createElement('span');
         chip.className = 'lock-chip';
-        chip.textContent = championMeta(cid)?.name ?? cid;
+        chip.textContent = formatChampionLabel(cid);
         row.append(chip);
       }
       lockGroups.append(row);
