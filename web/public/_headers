@@ -1,0 +1,9 @@
+# Cloudflare Workers Static Assets: assets are served before the Worker runs
+# (run_worker_first only covers /healthz and /api/*), so mirror the Worker's
+# security headers here. Keep in sync with CSP in worker/index.ts and server/routes.ts.
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+  Cross-Origin-Opener-Policy: same-origin
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'

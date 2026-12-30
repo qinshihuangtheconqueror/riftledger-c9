@@ -6,6 +6,10 @@ Built for the Cloud9 x JetBrains hackathon (Category 2) on GRID Esports data sch
 
 It runs with **zero keys** on synthetic demo data. If you set a GRID API key, it can also pull live GRID Series State data through an allowlisted server-side proxy. If you point `STL_DATA_DIR` at a local clone of Cloud9's official **2025–2026 GRID Data Starter** (745 LoL series / 1,741 games, including Cloud9 Kia), it can load real official series straight from disk — see [Official Cloud9 STL data](#official-cloud9-stl-data-optional-local).
 
+**Live demo (zero-key edge Worker):** https://riftledger-c9.langcochiquy.workers.dev
+
+**How it was built:** [`AI_SHOWCASE.md`](AI_SHOWCASE.md) covers the frozen contract, the parallel agent waves, three bugs that independent cross-review caught (with before/after code from git), and three shortcuts we turned down.
+
 ## Architecture
 
 ```mermaid
@@ -155,6 +159,22 @@ Rate limits are per IP over a sliding 60-second window: 60 requests for `/api/*`
 - **Render:** `render.yaml` is a Docker blueprint. Enter `GRID_API_KEY` in the dashboard (`sync: false`).
 - **Fly.io:** `fly launch --copy-config`, then `fly secrets set GRID_API_KEY=…` and `fly deploy` (`internal_port 3300`, `/healthz` check).
 - Set `TRUST_PROXY=1` behind a platform proxy so rate limits see real client IPs. Set `ALLOWED_ORIGIN` only if the UI is hosted on another origin.
+
+### Deploy to Cloudflare Workers (24/7, zero cold start)
+
+`worker/index.ts` is an edge target configured by `wrangler.jsonc`. It serves the built UI from `dist/public` through the Static Assets binding `ASSETS`, with single-page-app fallback. `/healthz` and `/api/*` run in the Worker first. `wrangler` is not a project dependency, so run it with `npx`.
+
+```bash
+pnpm install && pnpm run build:web     # builds dist/public for the ASSETS binding
+npx wrangler login
+npx wrangler secret put GRID_API_KEY   # optional; never commit the key
+npx wrangler deploy                    # → https://riftledger-c9.<your-subdomain>.workers.dev
+npx wrangler tail                      # stream live logs
+```
+
+- **No key, honest demo mode:** without `GRID_API_KEY` the app runs on the `[DEMO]` fixtures, and `POST /api/grid/series` fails closed with **503 `GRID_NOT_CONFIGURED`**.
+- **No STL data at the edge:** a Worker has no local disk for `STL_DATA_DIR`, so `/api/stl/*` returns **503 `STL_DATA_NOT_CONFIGURED`**. To load the official Cloud9 STL data, use the Node or Docker target.
+- **Rate limiting:** the in-memory per-IP limiter only runs on the Node server. On Workers, set Cloudflare rate-limiting rules at the edge.
 
 ## Honest limits
 

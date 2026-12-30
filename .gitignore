@@ -17,3 +17,5 @@ stl-hackathon-2026-grid-starter/
 *.sqlite
 *.duckdb
 .stl-cache/
+.wrangler/
+.dev.vars

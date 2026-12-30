@@ -4,6 +4,10 @@
 
 **Tagline:** A Hard Fearless draft war room and honest macro scout for League of Legends coaches, built on GRID esports data schemas.
 
+- **Live Demo URL:** `https://riftledger-c9.langcochiquy.workers.dev`
+- **Public GitHub Repo:** `https://github.com/qinshihuangtheconqueror/riftledger-c9`
+- **Bonus Prize (`Best AI-Powered Workflow Story`) URL:** `https://github.com/qinshihuangtheconqueror/riftledger-c9/blob/main/AI_SHOWCASE.md`
+
 ---
 
 ## Inspiration
@@ -27,6 +31,7 @@ Most draft tools still treat each game on its own. We wanted to see the whole se
 
 - **TypeScript strict end to end:** `strict`, `noUncheckedIndexedAccess` and `exactOptionalPropertyTypes` are on. A frozen domain contract (`src/domain/types.ts` and `constants.ts`) is shared by the engine, server, UI and tests.
 - **Pure engine** (`src/engine/`): Fearless lock derivation, slot ownership, prefix validation, PEI, cliff detection, scoring with greedy lookahead, and macro aggregation using Wilson intervals.
+- **Two deploy targets:** a Node 22 + Express server (Docker, Render, Fly.io), and a Cloudflare Worker (`worker/index.ts`, `wrangler.jsonc`) that serves the built UI through the Static Assets `ASSETS` binding and runs `/healthz` and `/api/*` worker-first. The official STL loader is available on the Node target only.
 - **Express server** (`server/`) with:
   - strict Zod schemas on every request body
   - per-IP sliding-window rate limits
@@ -53,6 +58,7 @@ Most draft tools still treat each game on its own. We wanted to see the whole se
 - A fail-closed live proxy. If no key is set, it returns 503 and never shows demo data labelled as live.
 - Real official series from Cloud9's GRID Data Starter on the same board, with zero starter data committed to the repo.
 - One-command checks (`pnpm run check`) and a complete JetBrains HTTP Client suite with assertions.
+- A workflow story we can prove: see [`AI_SHOWCASE.md`](../AI_SHOWCASE.md) for the frozen-contract, parallel-agent and cross-review loop, with before/after code from git.
 
 ## What we learned
 
@@ -84,15 +90,23 @@ Most draft tools still treat each game on its own. We wanted to see the whole se
 
 ---
 
-## Bonus: AI-powered workflow (story outline)
+## Bonus: AI-powered workflow
 
-1. **Contract first:** humans froze `types.ts` and `constants.ts`, and wrote the rules into `.junie/guidelines.md`.
-2. **Parallel agents:** an engine agent built the Fearless engine, the macro scout and the champion catalog. A server/docs agent built the schemas, fixtures, GRID adapters, Express API, deploy files and docs. Each agent owned a disjoint set of files and wrote against a pinned API.
-3. **Verification gate:** `tsc --noEmit` and Vitest had to pass. Demo fixtures were checked against the real engine, which found a fixture that produced only a `WATCH` instead of the `CLIFF` we intended, and we fixed the data rather than the engine.
-4. **Junie in the IDE:** used for targeted refactors and test additions inside the guideline guardrails, and to exercise `http/riftledger.http`.
-5. **Human review:** we read every AI-written claim in this document against the running app before submitting.
+The full case study is in [`AI_SHOWCASE.md`](../AI_SHOWCASE.md). Every claim in it is backed by a commit, file or test in this repo. In short:
 
-> Owner: replace this outline with the real chronology and tool names you used. Do not claim Junie or AI involvement that did not happen.
+1. **Contract first (`c9b3e92`):** `src/domain/types.ts`, `src/domain/constants.ts` and `.junie/guidelines.md` were frozen in one commit before any implementation existed. Neither contract file has changed since (`git diff --quiet c9b3e92 HEAD -- src/domain/types.ts src/domain/constants.ts`).
+2. **Disjoint parallel build (`0e4ce19`, Wave 1):** 25 new files and zero modified files.
+3. **Dual independent cross-review (`e264a43`, Wave 2):** 24 findings fixed, according to the commit subject. Three fixes, each pinned by a test:
+   - Bans were scored by our own comfort and synergy instead of opponent denial, and current bans wrongly shrank next game's pool. The Wave 1 test had asserted the wrong behaviour and was rewritten.
+   - Picks could leave a role unfillable. `canCoverOpenRoles` now runs a bipartite matching check.
+   - The API key was redacted *after* truncating to 200 characters, so a key crossing the boundary leaked. The test puts the key at character 190.
+4. **Three shortcuts we turned down:**
+   - Committing the official STL dataset. `.gitignore` blocks it; tests use synthetic temp fixtures.
+   - Inventing objective timestamps or hiding small samples. Every rate has a Wilson 90% interval, and `n = 2` is `INSUFFICIENT`.
+   - Overstating the JetBrains tooling. `ae3d902` added IntelliJ IDEA Community Edition shell run configs and scoped each README claim by IDE edition.
+5. **Tests:** 58 → 60 → 82 across the committed waves (82 verified by running Vitest at `ce07e2c`). A Cloudflare Workers target is being added in the current wave.
+
+> Owner: the repo does not record prompt text, model or tool names, or how long steps took, so `AI_SHOWCASE.md` leaves them out. Add them only if you can back them up.
 
 ---
 
@@ -103,6 +117,7 @@ Most draft tools still treat each game on its own. We wanted to see the whole se
 - [ ] In the JetBrains HTTP Client, `http/riftledger.http` **Run All** passes in the `local` environment.
 - [ ] `docker build -t riftledger . && docker run -p 3300:3300 riftledger` is healthy (`docker ps` shows `healthy`).
 - [ ] The deployed URL (Render or Fly) works without a key, and `GRID_API_KEY` is set only as a platform secret if you use one.
+- [ ] **Cloudflare Workers (optional):** `pnpm install && pnpm run build:web`, `npx wrangler login`, optionally `npx wrangler secret put GRID_API_KEY`, then `npx wrangler deploy` → `https://riftledger-c9.<your-subdomain>.workers.dev`. Check that `/healthz` responds, that `/api/grid/series` returns 503 `GRID_NOT_CONFIGURED` without a key, and that `/api/stl/*` returns 503 `STL_DATA_NOT_CONFIGURED`, since the edge has no local STL disk. Use `npx wrangler tail` for logs. Per-IP rate limiting is Node-only, so add Cloudflare rate-limiting rules at the edge. Full steps: README → *Deploy to Cloudflare Workers*.
 - [ ] `git grep -n "GRID_API_KEY="` shows no real key values, and `.env` is not committed.
 - [ ] **STL data license:** `git ls-files | grep -E '\.(zst|jsonl|parquet|sqlite|duckdb)$'` prints nothing, no `meta/*.csv` or `lol/series.csv` from the starter is tracked, and the starter clone lives outside the repo or in the gitignored `stl-hackathon-2026-grid-starter/`.
 - [ ] With `STL_DATA_DIR` set, `/healthz` shows `hasStlDataDir: true` and the **Official Cloud9 STL Data (Local)** card lists and loads Cloud9 Kia series; with it unset, the card shows setup guidance and the endpoints return 503 `STL_DATA_NOT_CONFIGURED`.
